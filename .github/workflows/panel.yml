@@ -55,8 +55,6 @@ jobs:
         run: cargo test --locked --workspace
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Montar un servidor de verdad
-        run: bash ci/probar.sh target/release/majestic-host-cli.exe
       - name: Abrir la ventana y mirarla
         shell: pwsh
         run: ./ci/ventana.ps1 target/release/MajesticHost.exe
@@ -65,6 +63,8 @@ jobs:
         with:
           name: ventana-windows
           path: majestic/ventana*.png
+      - name: Montar un servidor de verdad
+        run: bash ci/probar.sh target/release/majestic-host-cli.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: majestic-host-windows-x64
