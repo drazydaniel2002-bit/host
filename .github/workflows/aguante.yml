@@ -33,7 +33,7 @@ jobs:
           $H motor bajar > bajar.txt 2>&1; $H crear Mio --para dedicado > crear.txt 2>&1; $H encender mio > encender.txt 2>&1
           mal=0
           for vez in 1 2 3; do
-            t0=$(date +%s%N); timeout 15 $H consola mio < /dev/null > consola.txt 2>&1; codigo=$?
+            t0=$(date +%s%N); codigo=0; timeout 15 $H consola mio < /dev/null > consola.txt 2>&1 || codigo=$?
             echo "vez $vez: $(( ($(date +%s%N) - t0) / 1000000 )) ms conectada (código $codigo; 124 es que la cierro yo a los 15 s)"
             [[ $codigo == 124 ]] || mal=1
           done
