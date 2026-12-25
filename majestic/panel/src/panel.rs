@@ -517,6 +517,7 @@ impl Panel {
             let nombre = || self.servidores.iter().find(|s| s.id == id).map_or(id.clone(), |s| s.nombre().to_string());
             use majestic_host_nucleo::protocolo::EstadoCopia;
             match &que {
+                Que::Corte => vivo.conectar(&id, None, None, self.sucesos.clone()),
                 Que::Fin(Some(e)) => {
                     let texto = format!("{}: {e}", nombre());
                     self.error(texto, cx);

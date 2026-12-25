@@ -5,11 +5,12 @@ use majestic_host_nucleo::{
     cliente::{self, Conexion},
     protocolo::{Aviso, Estado, EstadoCopia, Jugador, Medida, Orden, Router},
 };
-use std::{collections::VecDeque, path::PathBuf, sync::mpsc, thread};
+use std::{collections::VecDeque, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 /// Lo que se guarda de la consola y de las medidas (una por segundo: diez minutos).
 pub const LINEAS: usize = 5000;
 pub const MEDIDAS: usize = 600;
+const ESPERA_CORTE: Duration = Duration::from_millis(200);
 
 /// Lo que llega a la ventana desde los hilos: de qué servidor, de qué conexión y qué.
 pub struct Suceso {
@@ -20,7 +21,9 @@ pub struct Suceso {
 
 pub enum Que {
     Aviso(Aviso),
-    /// Se cerró la conexión, o no se pudo abrir (y por qué).
+    /// Se cortó la conexión, pero el guardián sigue: el servidor está como estaba y se vuelve a conectar.
+    Corte,
+    /// Ya no hay guardián, o no se pudo conectar (y por qué).
     Fin(Option<String>),
 }
 
@@ -65,6 +68,7 @@ impl Vivo {
             let _ = tx.send(orden);
         }
         self.ordenes = Some(tx);
+        let solo_mirar = abrirlo.is_none();
         let (id, vez) = (id.to_string(), self.vez);
         thread::spawn(move || {
             let avisar = {
@@ -77,8 +81,17 @@ impl Vivo {
                 return avisar(Que::Fin(Some(e.to_string())));
             }
             let cada_aviso = {
-                let avisar = avisar.clone();
-                move |aviso: Option<Aviso>| avisar(aviso.map_or(Que::Fin(None), Que::Aviso))
+                let (avisar, id) = (avisar.clone(), id.clone());
+                move |aviso: Option<Aviso>| {
+                    avisar(match aviso {
+                        Some(aviso) => Que::Aviso(aviso),
+                        None => {
+                            // Un guardián que se cierra corta y suelta el candado casi a la vez.
+                            thread::sleep(ESPERA_CORTE);
+                            if cliente::hay_guardian(&id) { Que::Corte } else { Que::Fin(None) }
+                        }
+                    });
+                }
             };
             match Conexion::abrir(&id, LINEAS, cada_aviso) {
                 Ok(mut conexion) => {
@@ -89,6 +102,8 @@ impl Vivo {
                         }
                     }
                 }
+                // Se ha cerrado justo ahora: no es un error.
+                Err(_) if solo_mirar && !cliente::hay_guardian(&id) => avisar(Que::Fin(None)),
                 Err(e) => avisar(Que::Fin(Some(e.to_string()))),
             }
         });
@@ -104,6 +119,7 @@ impl Vivo {
             return false;
         }
         match que {
+            Que::Corte => self.ordenes = None,
             Que::Fin(_) => {
                 self.ordenes = None;
                 // Sin guardián no hay motor: se cierran a la vez.
@@ -186,6 +202,10 @@ mod tests {
         v.apuntar(0, &Que::Aviso(Aviso::Estado { estado: Estado::Encendido { desde: 1 } }));
         v.apuntar(0, &Que::Aviso(Aviso::Medida { medida: Medida { cuando: 5, ..Medida::default() } }));
         assert!(v.ultima().is_some());
+        // Un corte no apaga nada: el servidor sigue y lo que se enseña también.
+        v.apuntar(0, &Que::Corte);
+        assert_eq!(v.estado, Estado::Encendido { desde: 1 });
+        assert!(v.ultima().is_some() && !v.conectado());
         v.apuntar(0, &Que::Fin(None));
         assert_eq!(v.estado, Estado::Apagado);
         assert!(v.ultima().is_none() && !v.conectado());

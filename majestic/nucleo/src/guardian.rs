@@ -133,8 +133,13 @@ pub fn llevar(id: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no hay ningún servidor «{id}»")))?;
     // El sistema suelta el candado aunque el guardián muera de golpe: nunca se queda puesto.
     let candado = fs::File::create(carpeta.join("guardian.lock"))?;
-    if candado.try_lock().is_err() {
-        return Ok(());
+    // Quien mira si hay guardián lo coge un instante: solo es de otro guardián si sigue cogido.
+    let limite = Instant::now() + Duration::from_secs(1);
+    while candado.try_lock().is_err() {
+        if Instant::now() > limite {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(20));
     }
     let escucha = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let direccion = Direccion {
@@ -232,24 +237,26 @@ fn iguales(a: &str, b: &str) -> bool {
 fn cliente(id: u64, conexion: TcpStream, clave: &str, tx: &Sender<Suceso>) -> Option<()> {
     conexion.set_nodelay(true).ok()?;
     conexion.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    conexion.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
     let mut entrada = BufReader::new(conexion.try_clone().ok()?);
     let mut linea = String::new();
-    let mut leer = |linea: &mut String| {
+    let leer = |entrada: &mut BufReader<TcpStream>, linea: &mut String| {
         linea.clear();
-        let n = (&mut entrada).take(protocolo::LINEA_MAXIMA).read_line(linea).ok()?;
+        let n = entrada.take(protocolo::LINEA_MAXIMA).read_line(linea).ok()?;
         (n > 0 && linea.ends_with('\n')).then_some(())
     };
-    leer(&mut linea)?;
+    leer(&mut entrada, &mut linea)?;
     let Ok(Orden::Entrar { clave: suya, lineas }) = serde_json::from_str(&linea) else {
         return None;
     };
     if !iguales(&suya, clave) {
         return None;
     }
-    conexion.set_read_timeout(None).ok()?;
+    // Ya puede callar cuanto quiera. En Windows cada copia de la conexión guarda su propia espera, así que se quita en
+    // la que lee: quitarla en otra dejaba fuera al panel cada cinco segundos.
+    entrada.get_ref().set_read_timeout(None).ok()?;
     let (cola, salida) = sync_channel::<Arc<str>>(COLA);
     let mut escritor = conexion.try_clone().ok()?;
+    escritor.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
     thread::spawn(move || {
         while let Ok(texto) = salida.recv() {
             // Lo que haya ya en la cola sale de una vez.
@@ -266,7 +273,7 @@ fn cliente(id: u64, conexion: TcpStream, clave: &str, tx: &Sender<Suceso>) -> Op
         let _ = escritor.shutdown(std::net::Shutdown::Both);
     });
     tx.send(Suceso::Entra(Cliente { id, cola, conexion, lineas })).ok()?;
-    while leer(&mut linea).is_some() {
+    while leer(&mut entrada, &mut linea).is_some() {
         if let Ok(orden) = serde_json::from_str(&linea) {
             tx.send(Suceso::Orden(id, orden)).ok()?;
         }
@@ -710,7 +717,7 @@ impl Guardian {
             self.ultimo_error = limpia
                 .split_once("ERROR")
                 .map_or(limpia.as_str(), |(_, m)| m)
-                .trim_start_matches([':', ' '])
+                .trim_start_matches([']', ':', ' '])
                 .chars()
                 .take(300)
                 .collect();
@@ -1054,6 +1061,29 @@ mod tests {
             rx.iter().map(|s| if let Suceso::Linea(_, l) = s { l } else { String::new() }).collect();
         assert_eq!((lineas[0].len(), lineas[0].ends_with("a…")), (LINEA_MOTOR as usize + '…'.len_utf8(), true));
         assert_eq!(lineas[1..], ["hola", "sin fin"]);
+    }
+
+    /// El panel puede pasarse horas sin mandar nada: solo mira.
+    #[test]
+    fn a_quien_ha_entrado_y_se_calla_no_se_le_echa() {
+        let escucha = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let puerto = escucha.local_addr().unwrap().port();
+        let (tx, rx) = channel();
+        atender(escucha, "abc".into(), tx);
+        let mut panel = TcpStream::connect((Ipv4Addr::LOCALHOST, puerto)).unwrap();
+        let entrar = serde_json::to_string(&Orden::Entrar { clave: "abc".into(), lineas: 0 }).unwrap();
+        writeln!(panel, "{entrar}").unwrap();
+        // Hay que tenerlo cogido: si se suelta, es el guardián quien cierra.
+        let Ok(Suceso::Entra(cliente)) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("no entra") };
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(7)), Err(RecvTimeoutError::Timeout)), "lo ha echado");
+        cliente.cola.send("sigue\n".into()).unwrap();
+        let mut linea = String::new();
+        BufReader::new(&panel).read_line(&mut linea).unwrap();
+        assert_eq!(linea, "sigue\n");
+        writeln!(panel, "{}", serde_json::to_string(&Orden::Encender).unwrap()).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Suceso::Orden(0, Orden::Encender))));
+        drop(panel);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Suceso::Sale(0))));
     }
 
     #[test]

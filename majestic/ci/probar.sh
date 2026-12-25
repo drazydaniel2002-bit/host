@@ -17,8 +17,11 @@ trap '"$H" forzar prueba-nandu > /dev/null 2>&1 || true' EXIT
 "$H" equipo
 if [[ -z "${MAJESTIC_HOST_MOTOR:-}" ]]; then paso bajar el motor; "$H" motor bajar; fi
 paso crear; "$H" crear "Prueba Ñandú" --puerto 25599 --jugadores 5 --semilla hola --para dedicado
-paso encender; "$H" encender prueba-nandu
-sleep 5; "$H" estado prueba-nandu
+paso encender; timeout 60 "$H" encender prueba-nandu | cat || mal "quien lee lo que dice se queda esperando"
+# Como el panel cuando nadie toca nada: conectado sin mandar una palabra. No se le puede echar.
+paso mirar callado; codigo=0; timeout 12 "$H" consola prueba-nandu < /dev/null > /dev/null || codigo=$?
+[[ $codigo == 124 ]] || mal "a quien solo mira se le echa"
+"$H" estado prueba-nandu
 # La máquina de GitHub es compartida y a veces se para un momento: tiene 20 segundos para coger el ritmo.
 espera 20 '^\(19\|20\)[.,]'
 paso comando; "$H" comando prueba-nandu say hola a todos; sleep 1

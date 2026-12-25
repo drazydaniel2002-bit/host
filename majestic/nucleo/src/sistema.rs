@@ -9,6 +9,7 @@ pub fn suelto(orden: &mut Command) {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         orden.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        no_heredar_la_salida();
     }
     #[cfg(unix)]
     {
@@ -20,6 +21,20 @@ pub fn suelto(orden: &mut Command) {
                 Ok(())
             });
         }
+    }
+}
+
+/// Windows le pasa a cada programa que se abre todo lo heredable, también la salida de este: quien la estuviera leyendo
+/// (`majestic-host-cli encender x | …`) no vería el final hasta que se cerrara el servidor.
+#[cfg(windows)]
+fn no_heredar_la_salida() {
+    use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+    };
+    for cual in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: con un identificador que no vale (una ventana no los tiene) falla y no hace nada.
+        unsafe { SetHandleInformation(GetStdHandle(cual), HANDLE_FLAG_INHERIT, 0) };
     }
 }
 

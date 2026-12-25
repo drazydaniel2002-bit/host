@@ -27,9 +27,10 @@ impl Conexion {
         let conexion =
             TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, direccion.puerto).into(), Duration::from_secs(2))?;
         conexion.set_nodelay(true)?;
-        conexion.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // En Windows cada copia guarda su propia espera: la de leer va en la que lee y la de escribir en la que escribe.
         conexion.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut yo = Self { salida: conexion.try_clone()? };
+        yo.salida.set_write_timeout(Some(Duration::from_secs(5)))?;
         yo.mandar(&Orden::Entrar { clave: direccion.clave, lineas })?;
         // Quien contesta puede no ser el guardián: tras un apagón, otro programa puede tener ese puerto.
         let mut entrada = BufReader::new(conexion);
