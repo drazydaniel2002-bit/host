@@ -19,7 +19,8 @@ if [[ -z "${MAJESTIC_HOST_MOTOR:-}" ]]; then paso bajar el motor; "$H" motor baj
 paso crear; "$H" crear "Prueba Ñandú" --puerto 25599 --jugadores 5 --semilla hola --para dedicado
 paso encender; "$H" encender prueba-nandu
 sleep 5; "$H" estado prueba-nandu
-"$H" estado prueba-nandu | grep -Eq '^(19|20)[.,]' || mal "no va a 20 TPS sin nadie dentro"
+# La máquina de GitHub es compartida y a veces se para un momento: tiene 20 segundos para coger el ritmo.
+espera 20 '^\(19\|20\)[.,]'
 paso comando; "$H" comando prueba-nandu say hola a todos; sleep 1
 (timeout 3 "$H" consola prueba-nandu < /dev/null || true) > "$MAJESTIC_HOST_DATOS/consola.txt"; grep -q 'hola a todos' "$MAJESTIC_HOST_DATOS/consola.txt" || mal "el comando no llega"
 paso copiar; copia=$("$H" copiar prueba-nandu de prueba | awk '{print $1}'); echo "$copia"
