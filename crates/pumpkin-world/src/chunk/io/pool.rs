@@ -44,9 +44,7 @@ pub fn init_io_pool(threads: usize) {
 
 fn build_io_pool(threads: usize) -> Option<ThreadPool> {
     let threads = if threads == 0 {
-        std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .max(MIN_IO_THREADS)
+        pumpkin_util::threads::budget().max(MIN_IO_THREADS)
     } else {
         threads
     };

@@ -156,8 +156,7 @@ impl GenerationSchedule {
             io_lock.clone(),
         ));
 
-        let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let gen_threads = (cpus / 2).clamp(2, 16);
+        let gen_threads = pumpkin_util::threads::terrain();
         // Dropping the pool lets queued jobs finish. Only the last worker's
         // exit guarantees that none of them can still use the level.
         let remaining = AtomicUsize::new(gen_threads);

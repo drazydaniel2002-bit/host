@@ -382,7 +382,7 @@ impl Server {
 
         #[cfg(not(test))]
         let (simulation_pool, compute_pool) = {
-            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            let cpus = pumpkin_util::threads::budget();
             (
                 worker_pool("Simulation", cpus)?,
                 worker_pool("Compute", (cpus / 2).clamp(2, 8))?,
