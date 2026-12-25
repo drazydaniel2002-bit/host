@@ -1034,7 +1034,9 @@ impl GenerationSchedule {
                         }
                         chunk.is_dirty()
                     }
-                    Chunk::Proto(proto) => proto.is_worth_saving(),
+                    Chunk::Proto(proto) => {
+                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+                    }
                 };
                 if dirty {
                     chunks.push((pos, chunk));
@@ -1074,7 +1076,14 @@ impl GenerationSchedule {
                 }
                 let should_save = match chunk {
                     Chunk::Level(sync_chunk) => sync_chunk.is_dirty(),
-                    Chunk::Proto(proto) => save_proto_chunk && proto.is_worth_saving(),
+                    Chunk::Proto(proto) => {
+                        save_proto_chunk
+                            && !matches!(
+                                proto.stage,
+                                crate::chunk_system::chunk_state::StagedChunkEnum::Empty
+                                    | crate::chunk_system::chunk_state::StagedChunkEnum::None
+                            )
+                    }
                 };
 
                 if should_save {

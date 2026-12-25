@@ -8,14 +8,14 @@ trabajo, nunca lo que pasa en el mundo. Y no se queda nada que no se haya medido
 | Archivo | Qué hace |
 |---|---|
 | `crates/pumpkin-world/src/poi/mod.rs` | `sections_to_village` mira solo las secciones que tienen algún punto de interés |
-| `crates/pumpkin-world/src/chunk_system/` (`chunk_state.rs`, `chunk_loading.rs`, `schedule.rs`, `generation.rs`) | los anillos: qué se genera alrededor de un chunk y qué se guarda a medias |
+| `crates/pumpkin-world/src/chunk_system/` (`chunk_state.rs`, `chunk_loading.rs`, `schedule.rs`, `generation.rs`) | los anillos: qué se genera alrededor de un chunk |
 | `crates/pumpkin-util/src/noise/perlin.rs` | el ruido por volúmenes enteros en vez de punto a punto |
 | `crates/pumpkin-world/src/generation/surface/program.rs`, `surface/mod.rs` y `proto_chunk.rs` | las reglas de la superficie podadas por chunk, y el relleno |
 | `crates/pumpkin-world/src/generation/noise/aquifer_sampler.rs` | el agua y la lava bajo tierra |
 | `crates/pumpkin-world/examples/stages.rs` | la medida por etapas, con la huella del mundo |
 | `crates/pumpkin-util/src/threads.rs` y quien lo usa (`pumpkin-core/src/server/mod.rs`, `pumpkin-world/src/chunk/io/pool.rs`, `pumpkin-world/src/chunk_system/schedule.rs`, `pumpkin/src/main.rs`) | cuántos hilos abre: `MAJESTIC_HILOS` y `MAJESTIC_HILOS_TERRENO`. Sin ellas, los de Pumpkin |
 | `crates/pumpkin/src/majestic.rs` y tres líneas de `dedicated_server.rs` | el puente con el guardián, solo con `MAJESTIC_GUARDIAN=1` |
-| `crates/pumpkin/src/main.rs` | en Windows, el temporizador de 1 ms; y el asignador `mimalloc`, detrás de una opción de Cargo |
+| `crates/pumpkin/src/main.rs` | en Windows, el temporizador de 1 ms |
 | `tools/majestic-banco` | el banco de pruebas |
 
 Para verlo: `git diff <último commit de Pumpkin> -- crates tools Cargo.toml`.
@@ -44,8 +44,6 @@ mundo, bloque a bloque**; quien toque algo lo tiene que demostrar igual (abajo).
   las de biomas que no están y se parte por alturas; en casi toda la piedra no queda ninguna.
 - **El agua subterránea.** Los doce puntos que se miran por bloque son los mismos en toda la celda de la columna.
 - **El relleno.** Bajo el primer bloque sólido de una columna no hay mapas de altura que tocar: solo se escribe el bloque.
-- **El disco.** Los chunks del borde que solo tienen biomas no se guardan: sacarlos otra vez de la semilla cuesta menos que
-  escribirlos.
 
 Cómo se demuestra que el mundo es el mismo:
 
@@ -95,4 +93,41 @@ El banco abre el motor en una carpeta nueva, siempre con la misma semilla, y le 
 El workflow `medir` hace la comparación completa en GitHub: compila Pumpkin sin tocar y cada variante nuestra con los mismos
 ajustes y las alterna en la misma máquina, en dos máquinas a la vez.
 
-<!-- medidas -->
+## Lo medido
+
+25 de diciembre de 2026, workflow `medir`, 4 vueltas por motor, máquinas de GitHub de 4 hilos (2 para terreno). Pumpkin es el
+commit `731287dd6`, sin tocar y compilado con los mismos ajustes; la nuestra es la que se publica, la que ha aprendido
+jugando. Donde hay dos números son dos máquinas distintas.
+
+| Windows | Pumpkin | Majestic Host | |
+|---|---|---|---|
+| Terreno nuevo, chunks por segundo | 84 / 81 | 134 / 131 | +60 % |
+| Procesador para generar lo mismo | 41,1 / 42,9 s | 25,6 / 26,8 s | −37 % |
+| Memoria generando | 305 / 304 MB | 278 / 280 MB | −8 % |
+| 600 criaturas: duración media del tick | 207 / 206 ms | 7,7 / 8,6 ms | −96 % |
+| 600 criaturas: el 5 % peor de los ticks | 1106 / 1170 ms | 11,9 / 13,2 ms | −99 % |
+| 6 jugadores volando: chunks entregados en 20 s | 3340 / 3168 | 5654 / 5471 | +70 % |
+| 6 jugadores volando: duración media del tick | 9,5 / 10,5 ms | 15,2 / 17,1 ms | +62 % |
+| Encendido y sin nadie: memoria | 37 / 36 MB | 36 / 36 MB | igual |
+
+| Linux | Pumpkin | Majestic Host | |
+|---|---|---|---|
+| Terreno nuevo, chunks por segundo | 139 / 166 | 221 / 264 | +59 % |
+| Procesador para generar lo mismo | 24,5 / 20,9 s | 15,5 / 13,4 s | −36 % |
+| Memoria generando | 346 / 346 MB | 305 / 305 MB | −12 % |
+| 600 criaturas: duración media del tick | 22,7 / 8,6 ms | 4,3 / 5,2 ms | −81 % / −39 % |
+| 6 jugadores volando: duración media del tick | 12,1 / 15,7 ms | 11,7 / 12,8 ms | −4 % / −19 % |
+
+El tick volando en Windows sube porque en el mismo tiempo se entregan un 70 % más de chunks y hay más mundo en marcha; con
+los mismos chunks, como en Linux, baja. El límite para ir a 20 ticks por segundo son 50 ms.
+
+De cada cosa por separado:
+
+- **Aprender jugando (PGO)**: entre un 6 y un 9 % menos de procesador y, en Linux, 13 MB menos. Se queda.
+- **AVX2 (`-v3`)**: con lo anterior, entre nada y un 3 % en terreno, y entre un 1 y un 15 % en criaturas. Se queda porque el
+  panel la elige solo.
+- **`mimalloc`**: nada de velocidad y 5 MB más en vacío y unos 25 con criaturas en Windows. Fuera.
+- **Bajar la prioridad de los hilos de terreno**: nada. Fuera.
+- **No guardar los chunks del borde, que solo tienen biomas**: un 2 % menos de disco, dentro del ruido. Fuera.
+
+Sin medir: el servidor y el juego abiertos a la vez en el mismo PC.
