@@ -14,6 +14,32 @@ permissions:
   actions: read
 
 jobs:
+  callado:
+    name: Quien solo mira no se queda sin conexión
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: curl -fsSL --retry 3 -O "https://github.com/$GITHUB_REPOSITORY/releases/download/majestic-host/MajesticHost.exe"
+      # La consola se conecta como el panel y no manda nada: tiene que seguir ahí hasta que se la cierre.
+      - run: |
+          export MAJESTIC_HOST_DATOS=$(cygpath -m "$RUNNER_TEMP/datos") H=./MajesticHost.exe
+          sha256sum $H
+          $H motor bajar > bajar.txt 2>&1; $H crear Mio --para dedicado > crear.txt 2>&1; $H encender mio > encender.txt 2>&1
+          mal=0
+          for vez in 1 2 3; do
+            t0=$(date +%s%N); timeout 15 $H consola mio < /dev/null > consola.txt 2>&1; codigo=$?
+            echo "vez $vez: $(( ($(date +%s%N) - t0) / 1000000 )) ms conectada (código $codigo; 124 es que la cierro yo a los 15 s)"
+            [[ $codigo == 124 ]] || mal=1
+          done
+          $H estado mio > estado.txt 2>&1; cat estado.txt; $H apagar mio > apagar.txt 2>&1
+          exit $mal
+
   aguantar:
     strategy:
       fail-fast: false
