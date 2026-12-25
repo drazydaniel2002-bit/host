@@ -1,0 +1,48 @@
+name: publicado
+# Baja el motor de la Release `motor`, como lo baja el panel, y le mete jugadores de Java y de Bedrock en Windows.
+# A mano (Actions → publicado → Run workflow), después de publicar.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jugar:
+    name: Jugar en ${{ matrix.motor }} con ${{ matrix.juego }}
+    strategy:
+      fail-fast: false
+      matrix:
+        motor: [windows-x64, windows-x64-v3]
+        juego: [java, bedrock]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bajar el motor y mirar que es el que dice motor.json
+        run: |
+          motor=majestic-motor-${{ matrix.motor }}.exe
+          curl -fsSL --retry 3 -O "https://github.com/$GITHUB_REPOSITORY/releases/download/motor/$motor"
+          curl -fsSL --retry 3 -O "https://github.com/$GITHUB_REPOSITORY/releases/download/motor/motor.json"
+          jq -r '.version' motor.json
+          echo "$(jq -r --arg m "$motor" '.archivos[$m].sha256' motor.json | tr -d '\r') *$motor" | sha256sum -c
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: banco-windows
+      - run: cargo build --locked -p majestic-banco
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+      - name: Jugar
+        run: |
+          set -o pipefail
+          target/debug/majestic-banco.exe --motor majestic-motor-${{ matrix.motor }}.exe --jugadores 6 --segundos 15 \
+            --escenas arranque,juntos,criaturas ${{ matrix.juego == 'bedrock' && '--bedrock' || '' }} 2>&1 | tee medidas.txt
+          if grep -q '"bots_caidos":[1-9]' medidas.txt; then echo "::error::se ha caído algún jugador"; exit 1; fi
