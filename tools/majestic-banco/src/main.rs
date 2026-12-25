@@ -34,8 +34,11 @@ use serde_json::{Map, Value, json};
 #[derive(Parser)]
 struct Opciones {
     /// El motor que se mide.
-    #[arg(long)]
+    #[arg(long, default_value = "target/release/pumpkin")]
     motor: PathBuf,
+    /// No mide nada: mete a los jugadores en un servidor ya encendido que admita cuentas sin comprar, a pasear.
+    #[arg(long, value_name = "IP:PUERTO")]
+    visitar: Option<SocketAddr>,
     /// `arranque`, `explorar` o `criaturas`, separadas por comas.
     #[arg(long, default_value = "arranque,explorar,criaturas")]
     escenas: String,
@@ -320,9 +323,39 @@ async fn escena(o: &Opciones, nombre: &str) -> Result<Map<String, Value>, String
     Ok(datos)
 }
 
+async fn visitar(o: &Opciones, direccion: SocketAddr) -> Result<(), String> {
+    let cuentas = Arc::new(bot::Cuentas::default());
+    let vivo = Arc::new(AtomicBool::new(true));
+    let mut bots = Vec::new();
+    for i in 0..o.jugadores {
+        let bot = bot::Bot::entrar(direccion, &format!("Bot{i}"), o.vista).await?;
+        let rumbo = i as f64 / o.jugadores as f64;
+        bots.push(bot.jugar(rumbo, o.velocidad, cuentas.clone(), vivo.clone()));
+    }
+    tokio::time::sleep(Duration::from_secs(o.segundos)).await;
+    vivo.store(false, Relaxed);
+    for bot in bots {
+        let _ = bot.await;
+    }
+    println!(
+        "{}",
+        json!({ "chunks": cuentas.chunks.load(Relaxed), "bots_caidos": cuentas.caidos.load(Relaxed) })
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let o = Opciones::parse();
+    if let Some(direccion) = o.visitar {
+        return match visitar(&o, direccion).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut todo = Map::new();
     for nombre in o.escenas.split(',').map(str::trim) {
         match escena(&o, nombre).await {
