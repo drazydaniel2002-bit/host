@@ -85,8 +85,8 @@ hecho para que no se note:
 - **La memoria** de lo que se guarda por si el aparato lo pide otra vez tiene un tope de 512 KB por jugador.
 - **Un fallo de la base**: si entraban varios a la vez, a alguno se le cortaba la conexión porque su primer paquete comprimido
   llegaba antes de que el servidor supiera que ya se comprimía. Se cambia el orden y ya no pasa.
-- **En Windows**, un solo mensaje demasiado grande, mandado por cualquiera, contaba como fallo del puerto y dejaba sin Bedrock a
-  todos hasta reiniciar. Ahora se tira ese mensaje y se sigue.
+- **Por si acaso, en Windows**: si un paquete caduca por el camino, Windows puede dar un error en el puerto entero, y la librería
+  lo cerraría para todos. Se ignora y se sigue. Lo dice la documentación de Windows; aquí no se ha visto pasar.
 
 Se prueba con un jugador de Bedrock de mentira que entra de verdad (`majestic-banco --bedrock`), en nuestro motor y en Geyser. La conexión se ha
 comprobado además con la WebRTC de Chromium, que es la de referencia.

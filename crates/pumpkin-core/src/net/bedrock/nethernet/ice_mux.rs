@@ -95,18 +95,10 @@ impl AsyncUdpSocket for SharedSocket {
     }
 }
 
-/// Windows reports as an error of the socket what is only wrong with one datagram: that it does not
-/// fit, or that an earlier one did not arrive. Reading goes on: the mux closes for everybody at any
-/// error it does not know.
+/// Windows documents this error for a datagram we sent and that expired on its way (`WSAENETRESET`).
+/// The mux does not know it, and closes for everybody at any error it does not know.
 fn is_about_one_datagram(error: &io::Error) -> bool {
-    const WSAEMSGSIZE: i32 = 10040;
-    const WSAENETRESET: i32 = 10052;
-    const WSAECONNRESET: i32 = 10054;
-    cfg!(windows)
-        && matches!(
-            error.raw_os_error(),
-            Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
-        )
+    cfg!(windows) && error.raw_os_error() == Some(10052)
 }
 
 /// STUN or DTLS 1.2: everything a connected peer sends, and nothing discovery does.
