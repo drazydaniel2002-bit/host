@@ -66,7 +66,10 @@ impl AsyncUdpSocket for SharedSocket {
         // One at a time, so that a discovery packet leaves nothing behind in the buffers.
         let (bufs, meta) = (&mut bufs[..1], &mut meta[..1]);
         loop {
-            let received = ready!(self.public.poll_recv(cx, bufs, meta))?;
+            let received = match ready!(self.public.poll_recv(cx, bufs, meta)) {
+                Err(error) if is_about_one_datagram(&error) => continue,
+                received => received?,
+            };
             let Some(first) = meta.first_mut().filter(|_| received > 0) else {
                 return Poll::Ready(Ok(0));
             };
@@ -90,6 +93,20 @@ impl AsyncUdpSocket for SharedSocket {
     fn max_gro_segments(&self) -> usize {
         self.public.max_gro_segments()
     }
+}
+
+/// Windows reports as an error of the socket what is only wrong with one datagram: that it does not
+/// fit, or that an earlier one did not arrive. Reading goes on: the mux closes for everybody at any
+/// error it does not know.
+fn is_about_one_datagram(error: &io::Error) -> bool {
+    const WSAEMSGSIZE: i32 = 10040;
+    const WSAENETRESET: i32 = 10052;
+    const WSAECONNRESET: i32 = 10054;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
+        )
 }
 
 /// STUN or DTLS 1.2: everything a connected peer sends, and nothing discovery does.
@@ -290,11 +307,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_ping_on_the_ice_port_is_answered() {
+    async fn a_ping_on_the_ice_port_is_answered_whatever_came_before() {
         let public = IceSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let stop = CancellationToken::new();
         let mux = IceMux::new(public, Weak::new(), GUID, stop).unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for size in [60_000, 0, 1] {
+            let rubbish = vec![0xff; size];
+            client.send_to(&rubbish, mux.public_addr()).await.unwrap();
+        }
         let ping = encode_message(1, GUID, "Ping").unwrap();
         client.send_to(&ping, mux.public_addr()).await.unwrap();
 

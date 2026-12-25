@@ -85,9 +85,30 @@ hecho para que no se note:
 - **La memoria** de lo que se guarda por si el aparato lo pide otra vez tiene un tope de 512 KB por jugador.
 - **Un fallo de la base**: si entraban varios a la vez, a alguno se le cortaba la conexión porque su primer paquete comprimido
   llegaba antes de que el servidor supiera que ya se comprimía. Se cambia el orden y ya no pasa.
+- **En Windows**, un solo mensaje demasiado grande, mandado por cualquiera, contaba como fallo del puerto y dejaba sin Bedrock a
+  todos hasta reiniciar. Ahora se tira ese mensaje y se sigue.
 
 Se prueba con un jugador de Bedrock de mentira que entra de verdad (`majestic-banco --bedrock`), en nuestro motor y en Geyser. La conexión se ha
 comprobado además con la WebRTC de Chromium, que es la de referencia.
+
+## Dónde se va el tiempo ahora
+
+Con 6 jugadores entre 600 criaturas, el hilo del juego ya no tiene ningún punto que destaque:
+
+| Qué | Parte del tick |
+|---|---|
+| Lo que miran las criaturas a su alrededor | 13,5 % |
+| Leer bloques | 11,7 % |
+| Decidir dónde aparecen criaturas | 10 % |
+| Bloques que cambian solos: cultivos, hierba, hielo | 8 %, ya con el mínimo que pide el juego original |
+| Lo demás | repartido, sin nada que destaque |
+
+Lo siguiente que daría más, por orden:
+
+1. **Repartir las criaturas por zonas entre varios hilos.** Es lo único que sube el techo de verdad, y lo más delicado: dos
+   zonas vecinas se tocan (golpes, redstone, objetos). Solo se nota con cientos de criaturas o muchas bases a la vez.
+2. **Que las criaturas lejanas miren menos a menudo.** Barato, pero cambia un poco cómo se portan: tendría que ser una opción.
+3. **El cifrado y el transporte de Bedrock**: cuestan entre un 1,4 y un 2 % de un núcleo por jugador más que uno de Java.
 
 ## Repartir el PC
 

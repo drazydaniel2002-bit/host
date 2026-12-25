@@ -2,7 +2,7 @@
 //! `WebRTC`, entra con una cuenta sin comprobar y vuela en línea recta contando el terreno que le llega.
 use std::{
     fmt::Display,
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -413,6 +413,9 @@ impl Bedrock {
     }
 
     async fn conectar(direccion: SocketAddr, nombre: &str, firma: &Firma) -> Result<Self, String> {
+        // Para Windows un mensaje demasiado grande es un fallo del puerto entero. Que no cierre el de todos.
+        let grande = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(texto)?;
+        grande.send_to(&vec![0xff; 60_000], direccion).map_err(texto)?;
         let manejador = Arc::new(Manejador(Notify::new()));
         let conexion: Arc<dyn PeerConnection> = Arc::new(
             Box::pin(

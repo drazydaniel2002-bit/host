@@ -23,6 +23,8 @@ rm -rf "$temporal/pgo" "$temporal/aprende"
 RUSTFLAGS="$banderas -Cprofile-generate=$temporal/pgo --cfg majestic_pgo" \
   cargo build --release --locked --target "$destino" --target-dir "$temporal/aprende" -p pumpkin
 "target/debug/majestic-banco$exe" --motor "$temporal/aprende/$destino/release/pumpkin$exe" --segundos 30
+"target/debug/majestic-banco$exe" --motor "$temporal/aprende/$destino/release/pumpkin$exe" --segundos 15 \
+  --escenas juntos,criaturas --bedrock
 if ! ls "$temporal"/pgo/*.profraw >/dev/null 2>&1; then
   echo "::error::el motor no ha dejado lo aprendido"; exit 1
 fi
