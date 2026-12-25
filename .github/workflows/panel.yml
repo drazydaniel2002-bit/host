@@ -92,6 +92,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo build --locked -p majestic-host-nucleo
       - name: Montar un servidor de verdad
         run: bash ci/probar.sh target/debug/majestic-host-cli
 

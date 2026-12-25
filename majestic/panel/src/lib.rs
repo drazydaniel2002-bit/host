@@ -38,7 +38,7 @@ pub fn abrir(opciones: Opciones, cx: &mut App) -> gpui::Result<()> {
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(1040.), px(620.))),
+            window_min_size: Some(size(px(1040.).min(bounds.size.width), px(620.).min(bounds.size.height))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Majestic Host".into()),
                 appears_transparent: true,

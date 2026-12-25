@@ -267,7 +267,7 @@ impl Panel {
                 );
             }
         }
-        let mut pestanas = div().flex().gap(px(26.)).h(px(44.)).overflow_hidden();
+        let mut pestanas = div().flex().flex_wrap().gap_x(px(26.));
         for (pagina, nombre) in Pagina::TODAS {
             let on = pagina == self.pagina;
             pestanas = pestanas.child(
@@ -277,7 +277,7 @@ impl Panel {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h_full()
+                    .h(px(44.))
                     .cursor_pointer()
                     .group("pagina")
                     .children(on.then(|| div().absolute().left_0().right_0().bottom_0().h(px(3.)).bg(c(VIOLETA))))

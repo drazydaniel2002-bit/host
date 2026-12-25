@@ -91,7 +91,7 @@ async fn obedecer(server: Arc<Server>, mut lineas: Receiver<String>) {
                 decir(&json!({ "t": "guardado", "bien": bien }));
             }
             Some("seguir") => {
-                for world in parados.drain(..) {
+                for world in std::mem::take(&mut parados) {
                     world.level.save_enabled.store(true, Ordering::Relaxed);
                 }
             }

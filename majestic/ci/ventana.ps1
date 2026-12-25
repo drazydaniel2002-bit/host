@@ -11,6 +11,7 @@ public static class V {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 }
 '@
 [void][V]::SetProcessDPIAware()
@@ -40,8 +41,8 @@ Start-Sleep 5
 $antes = Foto 'ventana.png'
 if ($antes -lt 40) { $p.Kill(); throw 'la ventana no pinta nada' }
 # El + de «Tus servidores» abre el formulario de crear.
-$escala = ($r.r - $r.l) / 1280.0
-[void][V]::SetCursorPos($r.l + [int](232 * $escala), $r.t + [int](101 * $escala)); Start-Sleep -Milliseconds 300
+$escala = [V]::GetDpiForWindow($p.MainWindowHandle) / 96.0
+[void][V]::SetCursorPos($r.l + [int](240 * $escala), $r.t + [int](101 * $escala)); Start-Sleep -Milliseconds 300
 [V]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [V]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
 [void](Foto 'ventana-crear.png')
 $p.Refresh()
