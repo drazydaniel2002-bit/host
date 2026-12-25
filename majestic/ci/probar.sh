@@ -23,7 +23,9 @@ sleep 5; "$H" estado prueba-nandu
 paso comando; "$H" comando prueba-nandu say hola a todos; sleep 1
 (timeout 3 "$H" consola prueba-nandu < /dev/null || true) > "$MAJESTIC_HOST_DATOS/consola.txt"; grep -q 'hola a todos' "$MAJESTIC_HOST_DATOS/consola.txt" || mal "el comando no llega"
 paso copiar; copia=$("$H" copiar prueba-nandu de prueba | awk '{print $1}'); echo "$copia"
-paso opción; "$H" config prueba-nandu networking.java.max_players 7; grep -q 'max_players = 7' "$S/core.toml"
+paso opción; "$H" config prueba-nandu networking.java.max_players 7
+# El motor publicado puede ser aún el que lo guardaba en `pumpkin.toml`.
+{ cat "$S"/core.toml "$S"/pumpkin.toml 2> /dev/null || true; } | grep -q 'max_players = 7' || mal "la opción no se guarda"
 paso tirarlo
 if [[ "${OS:-}" == Windows_NT ]]; then
   taskkill //F //IM 'majestic-motor*'
