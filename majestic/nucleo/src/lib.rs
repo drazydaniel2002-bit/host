@@ -4,6 +4,7 @@
 //! motor: lo abre como un programa aparte y habla con él por su consola, así que su licencia (LGPL) no cambia por la
 //! del motor (GPL).
 pub mod ajustes;
+pub mod archivos;
 pub mod cli;
 pub mod cliente;
 pub mod configuracion;
@@ -15,10 +16,12 @@ pub mod motor;
 pub mod mundos;
 pub mod plugins;
 pub mod protocolo;
+pub mod puente;
 pub mod red;
 pub mod rutas;
 pub mod servidores;
 pub mod sistema;
 pub mod tareas;
+pub mod tienda;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

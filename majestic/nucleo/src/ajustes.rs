@@ -1,8 +1,8 @@
 //! Los ajustes de un servidor que no son del juego (`majestic.toml`): cómo se llama, cuánto PC puede usar, cuándo se
-//! copia, cuándo se reinicia. Los del juego están en `pumpkin.toml` ([`crate::configuracion`]).
+//! copia, cuándo se reinicia. Los del juego están en `core.toml` ([`crate::configuracion`]).
 use crate::rutas;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 pub const ARCHIVO: &str = "majestic.toml";
 
@@ -18,6 +18,7 @@ pub struct Ajustes {
     pub reinicio: Reinicio,
     pub copias: Copias,
     pub red: Red,
+    pub arranque: Arranque,
     pub tareas: Vec<Tarea>,
 }
 
@@ -31,6 +32,7 @@ impl Default for Ajustes {
             reinicio: Reinicio::default(),
             copias: Copias::default(),
             red: Red::default(),
+            arranque: Arranque::default(),
             tareas: Vec::new(),
         }
     }
@@ -42,7 +44,7 @@ impl Default for Ajustes {
 pub enum Modo {
     /// El PC es para el servidor: todos los núcleos y prioridad alta.
     Dedicado,
-    /// Juegas en este mismo PC: el servidor deja la mitad de los núcleos al juego.
+    /// Juegas en este mismo PC: el servidor le deja al juego la mitad de los hilos (u ocho, si el PC es grande).
     #[default]
     Compartido,
     /// Lo mínimo: para un PC flojo o para tenerlo de fondo.
@@ -152,6 +154,20 @@ pub struct Red {
     pub abrir_router: bool,
 }
 
+/// Con qué se abre el motor. No hay nada de memoria: el motor no es de Java y coge la que usa.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Arranque {
+    /// Se escriben en la consola en cuanto termina de arrancar.
+    pub comandos: Vec<String>,
+    /// Lo que se añade detrás del motor.
+    pub argumentos: Vec<String>,
+    /// Variables de entorno que se le dan además de las de Majestic Host.
+    pub variables: BTreeMap<String, String>,
+    /// La próxima vez, solo esa, pone al día todos los chunks de un mundo de una versión anterior.
+    pub actualizar_mundo: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tarea {
     pub activa: bool,
@@ -212,6 +228,16 @@ impl Ajustes {
         if self.reinicio.si_se_cuelga_s != 0 {
             self.reinicio.si_se_cuelga_s = self.reinicio.si_se_cuelga_s.clamp(20, 3600);
         }
+        for textos in [&mut self.arranque.comandos, &mut self.arranque.argumentos] {
+            textos.retain(|t| !t.trim().is_empty() && !t.contains(['\n', '\r', '\0']));
+        }
+        self.arranque.variables.retain(|nombre, valor| {
+            !nombre.is_empty()
+                && nombre.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !valor.contains('\0')
+                // Las de Majestic Host las pone el guardián.
+                && !nombre.to_ascii_uppercase().starts_with("MAJESTIC_")
+        });
         for tarea in &mut self.tareas {
             match &mut tarea.cuando {
                 Cuando::CadaMin(min) => *min = (*min).clamp(1, 60 * 24 * 7),
@@ -247,6 +273,12 @@ mod tests {
                 Tarea { activa: false, cuando: Cuando::CadaMin(15), accion: Accion::Comando("say hola".into()) },
                 Tarea { activa: true, cuando: Cuando::CadaMin(30), accion: Accion::Copia },
             ],
+            arranque: Arranque {
+                comandos: vec!["say hola".into()],
+                argumentos: Vec::new(),
+                variables: BTreeMap::from([("RUST_LOG".into(), "debug".into())]),
+                actualizar_mundo: true,
+            },
             ..Ajustes::default()
         };
         ajustes.guardar(dir.path()).unwrap();
@@ -267,6 +299,21 @@ mod tests {
         assert_eq!(a.copias.guardar, 12);
         assert_eq!(a.tareas[0].cuando, Cuando::CadaMin(1));
         assert_eq!(a.rendimiento, Rendimiento::default());
+    }
+
+    #[test]
+    fn el_arranque_no_deja_colar_lineas_ni_las_variables_de_majestic() {
+        let dir = tempfile::tempdir().unwrap();
+        let variables = [("MAJESTIC_HILOS", "99"), ("RUST_LOG", "debug"), ("A B", "x"), ("", "y")];
+        let arranque = Arranque {
+            comandos: vec!["say uno".into(), "  ".into(), "a\nstop".into()],
+            variables: variables.map(|(n, v)| (n.to_string(), v.to_string())).into(),
+            ..Arranque::default()
+        };
+        Ajustes { arranque, ..Ajustes::default() }.guardar(dir.path()).unwrap();
+        let a = Ajustes::leer(dir.path()).unwrap().unwrap().arranque;
+        assert_eq!(a.comandos, ["say uno"]);
+        assert_eq!(a.variables.keys().collect::<Vec<_>>(), ["RUST_LOG"]);
     }
 
     #[test]

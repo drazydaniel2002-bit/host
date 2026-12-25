@@ -15,15 +15,20 @@ use pumpkin_protocol::{
 
 const VERSION: u8 = 9;
 
+fn write_words(writer: &mut Vec<u8>, words: &[u32]) {
+    writer.reserve(size_of_val(words));
+    for word in words {
+        writer.extend_from_slice(&word.to_le_bytes());
+    }
+}
+
 fn write_block_storage(
     writer: &mut Vec<u8>,
     network_repr: BeNetworkSerialization<u32>,
 ) -> Result<(), Error> {
     (network_repr.bits_per_entry << 1 | 1).write(writer)?;
 
-    for data in network_repr.packed_data {
-        data.write(writer)?;
-    }
+    write_words(writer, &network_repr.packed_data);
 
     // Palette entries are block network IDs, which Bedrock serializes as signed varints.
     match network_repr.palette {
@@ -89,7 +94,7 @@ impl CLevelChunk<'_> {
             .rposition(|section| !section.has_only_air())
             .map_or(0, |index| index + 1);
         VarUInt(sub_chunk_count as u32).write(&mut writer)?;
-        // Optional sub-chunk request limit. Pumpkin sends complete chunks otherwise.
+        // Optional sub-chunk request limit. Without it, chunks are sent complete.
         false.write(&mut writer)?;
         cache_enabled.write(&mut writer)?;
 
@@ -126,9 +131,7 @@ impl CLevelChunk<'_> {
 
             (network_repr.bits_per_entry << 1 | 1).write(&mut biome_buf)?;
 
-            for data in network_repr.packed_data {
-                data.write(&mut biome_buf)?;
-            }
+            write_words(&mut biome_buf, &network_repr.packed_data);
 
             match network_repr.palette {
                 NetworkPalette::Single(id) => {

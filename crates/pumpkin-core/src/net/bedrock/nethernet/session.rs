@@ -2,7 +2,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     sync::{
-        Arc, Mutex as StdMutex,
+        Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
@@ -17,8 +17,6 @@ use webrtc::{
     data_channel::{DataChannel, DataChannelEvent},
     peer_connection::PeerConnection,
 };
-
-use super::ice_router::Registration;
 
 const RELIABLE_CHANNEL: &str = "ReliableDataChannel";
 const UNRELIABLE_CHANNEL: &str = "UnreliableDataChannel";
@@ -66,7 +64,6 @@ pub struct NetherNetSession {
     client_public_key: Option<PublicKey>,
     address: SocketAddr,
     incoming: mpsc::Sender<IncomingSession>,
-    ice_route: StdMutex<Option<Registration>>,
 }
 
 impl NetherNetSession {
@@ -90,16 +87,6 @@ impl NetherNetSession {
             client_public_key,
             address,
             incoming,
-            ice_route: StdMutex::new(None),
-        }
-    }
-
-    pub(super) fn set_ice_route(&self, route: Registration) {
-        if !self.closed.is_cancelled() {
-            *self
-                .ice_route
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(route);
         }
     }
 
@@ -228,7 +215,7 @@ impl NetherNetSession {
         }
     }
 
-    pub async fn send(&self, data: Bytes) -> Result<(), String> {
+    pub async fn send(&self, data: &[u8]) -> Result<(), String> {
         if self.is_closed() {
             return Err("connection is closed".to_string());
         }
@@ -311,13 +298,7 @@ impl NetherNetSession {
     }
 
     pub(super) fn mark_closed(&self) {
-        if !self.closed.is_cancelled() {
-            self.closed.cancel();
-            self.ice_route
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-        }
+        self.closed.cancel();
     }
 
     pub async fn close(&self) {
@@ -325,10 +306,6 @@ impl NetherNetSession {
             return;
         }
         self.closed.cancel();
-        self.ice_route
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
         let _ = self.peer.close().await;
     }
 }

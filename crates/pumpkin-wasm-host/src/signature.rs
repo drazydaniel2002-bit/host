@@ -206,7 +206,7 @@ pub struct VerificationResult {
 /// # Errors
 ///
 /// Returns an error if the public key cache lock cannot be acquired, if the HTTP request fails,
-/// if the response body cannot be read, or if the returned key is empty.
+/// if the response body cannot be read, or if it holds no key.
 pub fn fetch_market_public_key() -> Result<String, String> {
     let mut guard = MARKET_PUBLIC_KEY_CACHE
         .lock()
@@ -254,12 +254,27 @@ pub fn fetch_market_public_key() -> Result<String, String> {
             })?
     };
 
-    let key = body.trim().trim_matches('"').to_string();
-    if key.is_empty() {
-        Err("Fetched public key is empty".into())
-    } else {
-        *guard = Some(key.clone());
+    let key = parse_market_public_key(&body)?;
+    *guard = Some(key.clone());
+    Ok(key)
+}
+
+/// Reads the key out of the market's answer: `{"algorithm":"Ed25519","public_key_hex":"…"}`, or
+/// the bare hex.
+fn parse_market_public_key(body: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        public_key_hex: String,
+    }
+
+    let key = serde_json::from_str::<Answer>(body).map_or_else(
+        |_| body.trim().trim_matches('"').to_string(),
+        |answer| answer.public_key_hex,
+    );
+    if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(key)
+    } else {
+        Err("The market did not answer with an Ed25519 public key".into())
     }
 }
 
@@ -541,6 +556,18 @@ mod tests {
             let mut guard = MARKET_PUBLIC_KEY_CACHE.lock().unwrap();
             *guard = None;
         };
+    }
+
+    #[test]
+    fn market_public_key_comes_as_json_or_bare() {
+        let key = "714d50b4".repeat(8);
+        let json = format!(r#"{{"algorithm":"Ed25519","public_key_hex":"{key}"}}"#);
+        for body in [json, format!("\"{key}\"\n"), key.clone()] {
+            assert_eq!(parse_market_public_key(&body).as_ref(), Ok(&key));
+        }
+        for body in ["", "<html>502</html>", r#"{"error":"down"}"#] {
+            assert!(parse_market_public_key(body).is_err(), "{body}");
+        }
     }
 
     fn test_metadata() -> PumpkinMetadata {

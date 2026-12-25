@@ -81,6 +81,10 @@ pub fn puerto_libre(direccion: SocketAddr) -> bool {
     TcpListener::bind(direccion).is_ok()
 }
 
+pub fn puerto_udp_libre(direccion: SocketAddr) -> bool {
+    UdpSocket::bind(direccion).is_ok()
+}
+
 /// Lo que dice el servidor en la lista de servidores de Minecraft.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Respuesta {

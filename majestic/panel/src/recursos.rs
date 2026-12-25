@@ -15,6 +15,7 @@ archivos![
     "img/fondo-salon.webp",
     "img/logo-m.png",
     "img/marca-texto.png",
+    "iconos/archivo.svg",
     "iconos/abajo.svg",
     "iconos/actualizar.svg",
     "iconos/apagar.svg",
@@ -69,6 +70,7 @@ archivos![
     "iconos/subir.svg",
     "iconos/terminal.svg",
     "iconos/usuario.svg",
+    "iconos/volver.svg",
 ];
 
 /// Las letras, para `cx.text_system().add_fonts`.

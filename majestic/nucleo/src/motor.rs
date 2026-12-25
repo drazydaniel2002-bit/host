@@ -1,4 +1,4 @@
-//! El motor (Pumpkin con lo de Majestic): cuál toca para este PC, dónde está y cómo se baja.
+//! El motor (Majestic Core): cuál toca para este PC, dónde está y cómo se baja.
 //!
 //! Se busca, por este orden: la variable `MAJESTIC_HOST_MOTOR`, la carpeta `motor/` junto al programa (la versión
 //! portátil lo trae ahí) y lo bajado de la Release `motor` del repositorio. Lo bajado se comprueba con su SHA-256.
@@ -28,6 +28,9 @@ pub struct Ficha {
     pub version: String,
     /// La versión de Minecraft, para enseñarla.
     pub minecraft: String,
+    /// El archivo del que lee la configuración. Vacío en los motores de antes de que se llamara así.
+    #[serde(default)]
+    pub configuracion: String,
     pub archivos: BTreeMap<String, Archivo>,
 }
 
@@ -42,6 +45,8 @@ pub struct Motor {
     pub ruta: PathBuf,
     /// Vacía si no viene de una Release.
     pub version: String,
+    /// Aún no conoce `core.toml`.
+    pub antiguo: bool,
 }
 
 /// El archivo del motor para este sistema: `majestic-motor-windows-x64-v3.exe`.
@@ -69,7 +74,7 @@ fn candidatos(avx2: bool) -> Vec<String> {
 pub fn localizar(avx2: bool) -> Option<Motor> {
     if let Some(ruta) = std::env::var_os(VARIABLE).filter(|r| !r.is_empty()) {
         let ruta = PathBuf::from(ruta);
-        return ruta.is_file().then_some(Motor { ruta, version: String::new() });
+        return ruta.is_file().then_some(Motor { ruta, version: String::new(), antiguo: false });
     }
     let junto = rutas::junto_al_programa("motor");
     localizar_en(junto.as_deref(), &rutas::motores(), avx2)
@@ -77,16 +82,15 @@ pub fn localizar(avx2: bool) -> Option<Motor> {
 
 fn localizar_en(junto: Option<&Path>, bajados: &Path, avx2: bool) -> Option<Motor> {
     let ficha = instalada(bajados);
-    let bajado = ficha.map(|f| (bajados.join(&f.version), f.version));
-    let sitios = junto
-        .map(|j| (j.to_path_buf(), leer_ficha(&j.join(FICHA)).map_or_else(String::new, |f| f.version)))
-        .into_iter()
-        .chain(bajado);
-    for (sitio, version) in sitios {
+    let bajado = ficha.map(|f| (bajados.join(&f.version), Some(f)));
+    let sitios = junto.map(|j| (j.to_path_buf(), leer_ficha(&j.join(FICHA)))).into_iter().chain(bajado);
+    for (sitio, ficha) in sitios {
+        let antiguo = ficha.as_ref().is_some_and(|f| f.configuracion.is_empty());
+        let version = ficha.map_or_else(String::new, |f| f.version);
         for nombre in candidatos(avx2) {
             let ruta = sitio.join(nombre);
             if ruta.is_file() {
-                return Some(Motor { ruta, version });
+                return Some(Motor { ruta, version, antiguo });
             }
         }
     }
@@ -123,7 +127,7 @@ fn origen() -> String {
         .to_string()
 }
 
-fn red() -> ureq::Agent {
+pub(crate) fn red() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
@@ -131,9 +135,9 @@ fn red() -> ureq::Agent {
         .build()
 }
 
-fn fallo(e: &ureq::Error) -> String {
+pub(crate) fn fallo(e: &ureq::Error) -> String {
     match e {
-        ureq::Error::Status(404, _) => "Todavía no hay un motor publicado para este sistema.".into(),
+        ureq::Error::Status(404, _) => "Todavía no está publicado para este sistema.".into(),
         ureq::Error::Status(n, _) => format!("GitHub contestó con el error {n}."),
         ureq::Error::Transport(t) => format!("No hay conexión con GitHub: {t}"),
     }
@@ -141,17 +145,33 @@ fn fallo(e: &ureq::Error) -> String {
 
 /// La última versión publicada.
 pub fn publicada() -> Result<Ficha, String> {
+    publicada_en(&format!("{}/{FICHA}", origen()))
+}
+
+/// La ficha que hay en esa dirección.
+pub(crate) fn publicada_en(url: &str) -> Result<Ficha, String> {
     let ficha: Ficha = red()
-        .get(&format!("{}/{FICHA}", origen()))
+        .get(url)
         .call()
         .map_err(|e| fallo(&e))?
         .into_json()
-        .map_err(|e| format!("La ficha del motor no se entiende: {e}"))?;
+        .map_err(|e| format!("La ficha publicada no se entiende: {e}"))?;
     if version_valida(&ficha.version) {
         Ok(ficha)
     } else {
-        Err("La ficha del motor trae una versión que no vale.".into())
+        Err("La ficha publicada trae una versión que no vale.".into())
     }
+}
+
+/// Baja un archivo a `ruta` y no lo deja ahí si no es exactamente el que dice `datos`.
+pub(crate) fn bajar(
+    url: &str,
+    ruta: &Path,
+    datos: &Archivo,
+    progreso: impl FnMut(u64, u64) -> bool,
+) -> Result<(), String> {
+    let respuesta = red().get(url).call().map_err(|e| fallo(&e))?;
+    recibir(ruta, datos, respuesta.into_reader(), progreso).map_err(|e| format!("La descarga no ha ido bien: {e}"))
 }
 
 /// Baja la versión de la ficha y la deja puesta. `progreso` recibe lo bajado y el total; si devuelve `false`, se deja.
@@ -164,19 +184,19 @@ pub fn instalar(ficha: &Ficha, avx2: bool, progreso: impl FnMut(u64, u64) -> boo
     poner(&rutas::motores(), ficha, &nombre, &datos, respuesta.into_reader(), progreso)
 }
 
-fn poner(
-    motores: &Path,
-    ficha: &Ficha,
-    nombre: &str,
+/// Guarda lo que llega comprobando su tamaño y su SHA-256. Hasta que está entero y bien no toma su nombre.
+fn recibir(
+    ruta: &Path,
     datos: &Archivo,
     mut de: impl Read,
     mut progreso: impl FnMut(u64, u64) -> bool,
-) -> Result<Motor, String> {
-    let carpeta = motores.join(&ficha.version);
-    let ruta = carpeta.join(nombre);
-    let parcial = carpeta.join(format!("{nombre}.{}.parcial", std::process::id()));
+) -> io::Result<()> {
+    let nombre = ruta.file_name().unwrap_or_default().to_string_lossy();
+    let parcial = ruta.with_file_name(format!("{nombre}.{}.parcial", std::process::id()));
     let bajado = (|| -> io::Result<()> {
-        fs::create_dir_all(&carpeta)?;
+        if let Some(carpeta) = ruta.parent() {
+            fs::create_dir_all(carpeta)?;
+        }
         let mut salida = fs::File::create(&parcial)?;
         let mut suma = Sha256::new();
         let (mut hecho, mut trozo) = (0u64, vec![0; 256 << 10]);
@@ -206,12 +226,24 @@ fn poner(
         }
         salida.sync_all()?;
         drop(salida);
-        fs::rename(&parcial, &ruta)
+        fs::rename(&parcial, ruta)
     })();
-    if let Err(e) = bajado {
+    if bajado.is_err() {
         let _ = fs::remove_file(&parcial);
-        return Err(format!("No se pudo bajar el motor: {e}"));
     }
+    bajado
+}
+
+fn poner(
+    motores: &Path,
+    ficha: &Ficha,
+    nombre: &str,
+    datos: &Archivo,
+    de: impl Read,
+    progreso: impl FnMut(u64, u64) -> bool,
+) -> Result<Motor, String> {
+    let ruta = motores.join(&ficha.version).join(nombre);
+    recibir(&ruta, datos, de, progreso).map_err(|e| format!("No se pudo bajar el motor: {e}"))?;
     // La ficha, lo último: hasta aquí se sigue usando el de antes.
     let texto = serde_json::to_vec_pretty(ficha).map_err(|e| e.to_string())?;
     rutas::escribir(&motores.join(FICHA), &texto).map_err(|e| e.to_string())?;
@@ -221,7 +253,7 @@ fn poner(
             let _ = fs::remove_dir_all(vieja.path());
         }
     }
-    Ok(Motor { ruta, version: ficha.version.clone() })
+    Ok(Motor { ruta, version: ficha.version.clone(), antiguo: ficha.configuracion.is_empty() })
 }
 
 #[cfg(test)]
@@ -234,6 +266,7 @@ mod tests {
         let ficha = Ficha {
             version: version.into(),
             minecraft: "26.4.1".into(),
+            configuracion: "core.toml".into(),
             archivos: BTreeMap::from([(nombre.to_string(), datos.clone())]),
         };
         (ficha, datos)

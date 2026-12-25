@@ -5,9 +5,10 @@
 //!   motor/<versión>/        el motor bajado (majestic-motor…)
 //!   servidores/<id>/        la carpeta de trabajo de cada servidor
 //!     majestic.toml         lo nuestro: nombre, rendimiento, copias, tareas
-//!     pumpkin.toml          la configuración del juego (la del motor)
+//!     core.toml             la configuración del juego (la del motor)
 //!     guardian.json         puerto y clave del guardián mientras está encendido
 //!   copias/<id>/            copias del mundo
+//!   java/                   el Java del puente de Paper, solo si se usa
 //! ```
 use std::{
     fs, io,
@@ -44,6 +45,11 @@ pub fn servidor(id: &str) -> PathBuf {
 
 pub fn copias(id: &str) -> PathBuf {
     datos().join("copias").join(id)
+}
+
+/// El Java que usa el puente de Paper. El motor no lo necesita.
+pub fn java() -> PathBuf {
+    datos().join("java")
 }
 
 pub fn motores() -> PathBuf {

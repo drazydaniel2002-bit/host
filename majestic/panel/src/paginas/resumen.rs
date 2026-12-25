@@ -171,6 +171,11 @@ impl Panel {
             .iter()
             .find(|m| m.puesto)
             .map_or_else(|| "Se crea al encender".to_string(), |m| format!("{} ({})", m.nombre, tamano(m.bytes)));
+        let activos = self.datos.plugins.iter().filter(|(p, ..)| p.activo).count();
+        let plugins = match self.sin_decidir().count() {
+            0 => activos.to_string(),
+            n => format!("{activos} ({n} sin decidir)"),
+        };
         let datos: [(&str, String, Pagina); 8] = [
             ("Modo de juego", dice("default_gamemode").unwrap_or_default(), Pagina::Configuracion),
             ("Dificultad", dice("default_difficulty").unwrap_or_default(), Pagina::Configuracion),
@@ -179,7 +184,7 @@ impl Panel {
             ("Lo que usa del PC", format!("{} de {} hilos", reparto.hilos, self.equipo.hilos), Pagina::Rendimiento),
             ("Mundo", mundo, Pagina::Mundo),
             ("Última copia", copia, Pagina::Mundo),
-            ("Plugins", self.datos.plugins.iter().filter(|p| p.activo).count().to_string(), Pagina::Plugins),
+            ("Plugins", plugins, Pagina::Plugins),
         ];
         let mut b = tarjeta().flex().flex_col().px(px(10.)).py(px(8.));
         for (i, (nombre, valor, pagina)) in datos.into_iter().enumerate() {

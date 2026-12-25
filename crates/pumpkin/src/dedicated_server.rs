@@ -5,7 +5,7 @@ use std::{
 };
 
 use pumpkin::DedicatedServerOptions;
-use pumpkin_config::{LoadConfiguration, PumpkinConfig};
+use pumpkin_config::{ENGINE_NAME, ENGINE_SOURCE, LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
 };
@@ -18,10 +18,6 @@ use tracing::{debug, info, warn};
 use crate::{banner, majestic};
 
 pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEVELOPMENT_NOTICE: &str = "Pumpkin is currently under heavy development!";
-pub const ISSUES_URL: &str = "https://github.com/Pumpkin-MC/Pumpkin/issues";
-pub const DISCORD_URL: &str = "https://discord.gg/wT8XjrjKkf";
-pub const DONATE_URL: &str = "https://pumpkinmc.org/donate/";
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
@@ -84,7 +80,7 @@ pub async fn run(options: DedicatedServerOptions) {
         "{}",
         TextComponent::text(format!(
             "Starting {} {} Java Minecraft (Protocol {}) | {} Bedrock (Protocol {})",
-            TextComponent::text("Pumpkin")
+            TextComponent::text(ENGINE_NAME)
                 .color_named(NamedColor::Gold)
                 .to_pretty_console(),
             TextComponent::text(CARGO_PKG_VERSION.to_string())
@@ -116,11 +112,11 @@ pub async fn run(options: DedicatedServerOptions) {
     );
     if cfg!(debug_assertions) {
         warn!(
-            "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
+            "This is an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
     if !banner_shown {
-        print_support_links_and_warning();
+        print_license();
     }
 
     let world_dir = exec_dir.join(config.basic.get_world_path());
@@ -268,35 +264,11 @@ pub async fn run(options: DedicatedServerOptions) {
     exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
 }
 
-fn print_support_links_and_warning() {
-    warn!(
-        "{}",
-        TextComponent::text(DEVELOPMENT_NOTICE)
-            .color_named(NamedColor::DarkRed)
-            .to_pretty_console(),
-    );
+fn print_license() {
     info!(
-        "Report issues on {}",
-        TextComponent::text(ISSUES_URL)
+        "Free software under the GPL-3.0, source code on {}",
+        TextComponent::text(ENGINE_SOURCE)
             .color_named(NamedColor::DarkAqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Join our {} for community support: {}",
-        TextComponent::text("Discord")
-            .color_named(NamedColor::DarkBlue)
-            .to_pretty_console(),
-        TextComponent::text(DISCORD_URL)
-            .color_named(NamedColor::Aqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Consider {} to {}",
-        TextComponent::text("Donating")
-            .color_named(NamedColor::DarkPurple)
-            .to_pretty_console(),
-        TextComponent::text(DONATE_URL)
-            .color_named(NamedColor::Gold)
             .to_pretty_console()
     );
 }

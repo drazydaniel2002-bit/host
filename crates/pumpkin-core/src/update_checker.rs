@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pumpkin_config::ENGINE_NAME;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::text::{TextComponent, click::ClickEvent, color::NamedColor, hover::HoverEvent};
 use serde::Deserialize;
@@ -13,7 +14,7 @@ use crate::server::Server;
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Pumpkin-MC/Pumpkin/releases/latest";
+    "https://api.github.com/repos/drazydaniel2002-bit/host/releases/latest";
 
 /// Metadata for a GitHub release returned by the GitHub REST API.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -143,10 +144,10 @@ pub async fn check_for_updates_from_url(
     }
 }
 
-/// Builds the chat message sent to operators when a new Pumpkin update is available.
+/// Builds the chat message sent to operators when a new update is available.
 #[must_use]
 pub fn build_update_notification_message(release: &GitHubRelease) -> TextComponent {
-    TextComponent::text("[Pumpkin] ")
+    TextComponent::text(format!("[{ENGINE_NAME}] "))
         .color_named(NamedColor::Gold)
         .bold()
         .add_child(
@@ -217,7 +218,7 @@ pub fn start_update_checker(server: &Arc<Server>) {
         match result {
             Ok(Some(release)) => {
                 warn!(
-                    "A new version of Pumpkin is available: {} (current: {}). Download it at {}",
+                    "A new version of {ENGINE_NAME} is available: {} (current: {}). Download it at {}",
                     TextComponent::text(release.tag_name.clone())
                         .color_named(NamedColor::Green)
                         .to_pretty_console(),
@@ -241,10 +242,10 @@ pub fn start_update_checker(server: &Arc<Server>) {
                 let _ = server_task.available_update.set(release);
             }
             Ok(None) => {
-                debug!("Pumpkin is up to date ({CARGO_PKG_VERSION}).");
+                debug!("{ENGINE_NAME} is up to date ({CARGO_PKG_VERSION}).");
             }
             Err(err) => {
-                debug!("Failed to check for Pumpkin updates: {err}");
+                debug!("Failed to check for {ENGINE_NAME} updates: {err}");
             }
         }
     });

@@ -1,5 +1,5 @@
-# Majestic Host: lo nuestro. Va en un espacio de trabajo aparte del de Pumpkin (la raíz del repo) para que ponerse al
-# día con Pumpkin no choque con nada de aquí y para que GPUI no entre en las dependencias del motor.
+# Majestic Host: lo nuestro. Va en un espacio de trabajo aparte del del motor (la raíz del repo) para que subirlo de
+# versión no choque con nada de aquí y para que GPUI no entre en las dependencias del motor.
 [workspace]
 resolver = "3"
 members = ["nucleo", "panel"]

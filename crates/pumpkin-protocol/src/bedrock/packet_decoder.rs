@@ -1,5 +1,7 @@
 use std::io::{Cursor, Read};
 
+use flate2::{Decompress, FlushDecompress, Status};
+
 use crate::{
     CompressionThreshold, MAX_PACKET_DATA_SIZE, PacketDecodeError, RawPacket,
     bedrock::{BEDROCK_GAME_PACKET, SubClient},
@@ -21,6 +23,8 @@ pub struct BedrockGamePacket {
 pub struct BedrockBatchDecoder {
     compression: Option<CompressionThreshold>,
     prefixed_compression: bool,
+    /// Kept from one batch to the next: a player sends twenty per second.
+    inflater: Option<Decompress>,
 }
 
 impl Default for BedrockBatchDecoder {
@@ -36,6 +40,33 @@ impl BedrockBatchDecoder {
         Self {
             compression: None,
             prefixed_compression: true,
+            inflater: None,
+        }
+    }
+
+    /// Decompresses a raw Deflate stream.
+    fn inflate(&mut self, data: &[u8]) -> Result<Vec<u8>, PacketDecodeError> {
+        let inflater = self.inflater.get_or_insert_with(|| Decompress::new(false));
+        inflater.reset(false);
+        let mut out = Vec::with_capacity((data.len() * 4).clamp(256, MAX_PACKET_DATA_SIZE));
+        loop {
+            let read = inflater.total_in() as usize;
+            let status = inflater
+                .decompress_vec(&data[read..], &mut out, FlushDecompress::Finish)
+                .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
+            if out.len() > MAX_PACKET_DATA_SIZE {
+                return Err(PacketDecodeError::TooLong);
+            }
+            if status == Status::StreamEnd {
+                return Ok(out);
+            }
+            if out.len() < out.capacity() {
+                return Err(PacketDecodeError::FailedDecompression(
+                    "the stream is cut short".into(),
+                ));
+            }
+            // One byte over the limit is enough to know that it does not fit.
+            out.reserve_exact(out.len().min(MAX_PACKET_DATA_SIZE + 1 - out.len()));
         }
     }
 
@@ -83,16 +114,7 @@ impl BedrockBatchDecoder {
         }
 
         if !self.prefixed_compression {
-            let mut decoder = flate2::read::DeflateDecoder::new(full_packet_payload)
-                .take(MAX_PACKET_DATA_SIZE as u64 + 1);
-            let mut decompressed = Vec::new();
-            decoder
-                .read_to_end(&mut decompressed)
-                .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
-            if decompressed.len() > MAX_PACKET_DATA_SIZE {
-                return Err(PacketDecodeError::TooLong);
-            }
-            return Ok(decompressed);
+            return self.inflate(full_packet_payload);
         }
 
         // If prefixed compression IS enabled, Bedrock expects a compression method byte at index 0 of full_packet_payload.
@@ -102,19 +124,7 @@ impl BedrockBatchDecoder {
         let data_start = 1;
 
         match compression_method {
-            0x00 => {
-                let compressed_payload = &full_packet_payload[data_start..];
-                let mut decoder = flate2::read::DeflateDecoder::new(compressed_payload)
-                    .take(MAX_PACKET_DATA_SIZE as u64 + 1);
-                let mut decompressed = Vec::new();
-                decoder
-                    .read_to_end(&mut decompressed)
-                    .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
-                if decompressed.len() > MAX_PACKET_DATA_SIZE {
-                    return Err(PacketDecodeError::TooLong);
-                }
-                Ok(decompressed)
-            }
+            0x00 => self.inflate(&full_packet_payload[data_start..]),
             0xff => {
                 // None (Compression enabled but this specific packet is raw)
                 let payload = &full_packet_payload[data_start..];
@@ -201,7 +211,7 @@ impl BedrockBatchDecoder {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     use crate::bedrock::{SubClient, packet_encoder::BedrockBatchEncoder};
 
@@ -264,5 +274,36 @@ mod tests {
         assert_eq!(packet.id, 0x01);
         assert_eq!(packet.payload.len(), PAYLOAD_LEN);
         assert_eq!(packet.payload.as_ref(), payload.as_slice());
+    }
+
+    #[test]
+    fn inflates_batches_of_any_size_and_rejects_bad_ones() {
+        let deflate = |data: &[u8]| {
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let mut decoder = BedrockBatchDecoder::new();
+        let noise: Vec<u8> = (0..70_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        // Very compressible ones outgrow the first guess many times over.
+        for data in [&b""[..], b"x", &noise, &vec![7; 3_000_000], &noise[..300]] {
+            assert!(decoder.inflate(&deflate(data)).unwrap() == data);
+        }
+
+        let whole = deflate(&noise);
+        assert!(decoder.inflate(&whole[..whole.len() / 2]).is_err());
+        assert!(decoder.inflate(&[]).is_err());
+        assert!(decoder.inflate(&[0xff; 40]).is_err());
+        let limit = vec![0; MAX_PACKET_DATA_SIZE];
+        assert!(decoder.inflate(&deflate(&limit)).unwrap() == limit);
+        assert!(matches!(
+            decoder.inflate(&deflate(&vec![0; MAX_PACKET_DATA_SIZE + 1])),
+            Err(PacketDecodeError::TooLong)
+        ));
+        // And it still works after all that.
+        assert!(decoder.inflate(&whole).unwrap() == noise);
     }
 }

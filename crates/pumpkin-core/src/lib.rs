@@ -363,7 +363,7 @@ impl PumpkinServer {
             None
         };
 
-        let ice_socket = Self::bind_bedrock_ice(&server).await?;
+        let ice_socket = Self::bind_bedrock_ice(&server)?;
 
         let management = server.advanced_config.networking.management.clone();
 
@@ -457,12 +457,12 @@ impl PumpkinServer {
     }
 
     /// Binds the UDP port used by Bedrock's `NetherNet` ICE agent.
-    async fn bind_bedrock_ice(server: &Arc<Server>) -> Result<Option<IceSocket>, ServerSetupError> {
+    fn bind_bedrock_ice(server: &Arc<Server>) -> Result<Option<IceSocket>, ServerSetupError> {
         let config = &server.advanced_config.networking.bedrock;
         if !config.enabled || !config.nethernet.enabled {
             return Ok(None);
         }
-        match IceSocket::bind(config.nethernet.address).await {
+        match IceSocket::bind(config.nethernet.address) {
             Ok(ice) => {
                 if let Ok(addr) = ice.local_addr() {
                     info!("Bedrock NetherNet ICE is listening on {addr}");

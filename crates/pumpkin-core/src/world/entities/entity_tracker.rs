@@ -53,6 +53,8 @@ use crate::world::chunker::get_view_distance;
 
 /// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
+/// Tracked entities each thread takes: with fewer, waking it up costs more than what it does.
+const SPLIT_FROM: usize = 256;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -2122,6 +2124,7 @@ impl EntityTracker {
         let moved_player_ids: FxHashSet<i32> = tracked_entities
             .par_iter()
             .zip(entity_moved.par_iter_mut())
+            .with_min_len(SPLIT_FROM)
             .filter_map(|(tracked, moved_slot)| {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
@@ -2150,6 +2153,7 @@ impl EntityTracker {
             tracked_entities
                 .par_iter()
                 .zip(entity_moved.par_iter())
+                .with_min_len(SPLIT_FROM)
                 .for_each(|(tracked, &moved)| {
                     if !moved {
                         tracked.update_players_from_snapshots(&moved_snapshots, false);
@@ -2157,13 +2161,16 @@ impl EntityTracker {
                 });
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
-            if tracked.entity.get_player().is_none() {
-                tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
-            }
-        });
+        tracked_entities
+            .par_iter()
+            .with_min_len(SPLIT_FROM)
+            .for_each(|tracked| {
+                if tracked.entity.get_player().is_none() {
+                    tracked.send_changes(world);
+                } else if tracked.entity.get_entity().synched_data.is_dirty() {
+                    tracked.entity.get_entity().send_dirty_entity_data();
+                }
+            });
     }
 }
 

@@ -1,22 +1,28 @@
 //! Majestic Host: el puente entre el motor y su guardián.
 //!
 //! El guardián abre el motor con `MAJESTIC_GUARDIAN=1`, le escribe comandos y lee lo que dice. Además de la consola de
-//! siempre, el motor le cuenta cómo va en líneas que empiezan por [`MARCA`] y llevan un JSON, y entiende dos órdenes
-//! con la misma marca: `guardar` y `seguir`. El otro lado está en `majestic/nucleo/src/protocolo.rs`.
+//! siempre, el motor le cuenta cómo va en líneas que empiezan por [`MARCA`] y llevan un JSON, y entiende tres órdenes
+//! con la misma marca: `guardar`, `seguir` y `completar`. El otro lado está en `majestic/nucleo/src/protocolo.rs`.
 use std::{
     collections::VecDeque,
     env, io,
     io::{BufRead, Write},
+    path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use pumpkin_core::{
-    STOP_INTERRUPT, command::CommandSender, plugin::server::server_command::ServerCommandEvent,
-    server::Server, stop_server, world::World,
+    STOP_INTERRUPT,
+    command::CommandSender,
+    plugin::{loader::PluginLoader, server::server_command::ServerCommandEvent},
+    server::Server,
+    stop_server,
+    world::World,
 };
 use pumpkin_util::serde_json::{Value, json};
+use pumpkin_wasm_host::WasmPluginLoader;
 use tokio::{
     select,
     sync::mpsc::{Receiver, channel},
@@ -30,6 +36,8 @@ const CADA: Duration = Duration::from_secs(1);
 const VENTANA: usize = 6;
 /// El ping cambia siempre: la lista se repite cada tantos segundos aunque nadie entre ni salga.
 const REPETIR_JUGADORES: u32 = 5;
+/// Las propuestas que se dan para un comando a medio escribir: más no caben en ninguna lista.
+const PROPUESTAS: usize = 40;
 
 pub fn activo() -> bool {
     env::var_os("MAJESTIC_GUARDIAN").is_some_and(|v| v == "1")
@@ -63,6 +71,52 @@ pub fn save_profile() {
 
 #[cfg(not(majestic_pgo))]
 pub const fn save_profile() {}
+
+const DESCRIBIR: &str = "--majestic-describir";
+
+/// `motor --majestic-describir <plugin>…`: en vez de abrir un servidor, dice qué es cada plugin. Detrás puede venir
+/// `--init-settings`, para que un motor que no entienda esto no abra uno.
+pub fn plugins_por_describir() -> Option<Vec<PathBuf>> {
+    let mut args = env::args_os().skip(1);
+    (args.next()? == DESCRIBIR).then(|| {
+        args.filter(|a| a != "--init-settings")
+            .map(PathBuf::from)
+            .collect()
+    })
+}
+
+/// Dice de cada plugin cómo se llama, de quién es y qué permisos pide, para poder decidirlos antes de encender. Un
+/// `.wasm` se abre en su jaula sin darle ningún permiso, y de paso queda compilado para el arranque. Uno nativo no se
+/// abre: solo con cargarlo ya corre su código, con todo el poder de un programa.
+pub async fn describir(plugins: Vec<PathBuf>) {
+    let loader = WasmPluginLoader::new(false);
+    for ruta in plugins {
+        let mut ficha = if loader.can_load(&ruta) {
+            describir_wasm(&loader, &ruta).await
+        } else {
+            json!({ "bien": true, "nativo": true })
+        };
+        ficha["t"] = json!("plugin");
+        ficha["archivo"] = json!(ruta.to_string_lossy());
+        decir(&ficha);
+    }
+}
+
+async fn describir_wasm(loader: &WasmPluginLoader, ruta: &Path) -> Value {
+    match loader.load(ruta).await {
+        Ok((_, ficha, _)) => json!({
+            "bien": true,
+            "nombre": ficha.name,
+            "version": ficha.version,
+            "autores": ficha.authors,
+            "descripcion": ficha.description,
+            "necesita": ficha.dependencies,
+            "permisos": ficha.permissions,
+            "firmado": loader.is_signed(ruta),
+        }),
+        Err(error) => json!({ "bien": false, "error": error.to_string() }),
+    }
+}
 
 pub fn abrir(server: &Arc<Server>) {
     let (tx, rx) = channel(64);
@@ -112,7 +166,14 @@ async fn obedecer(server: Arc<Server>, mut lineas: Receiver<String>) {
                     world.level.save_enabled.store(true, Ordering::Relaxed);
                 }
             }
-            Some(_) => {}
+            Some(orden) => {
+                if let Some((n, texto)) = orden
+                    .strip_prefix("completar ")
+                    .and_then(|o| o.split_once(' '))
+                {
+                    decir(&completar(&server, n, texto));
+                }
+            }
             None => {
                 let comando = linea.trim();
                 if !comando.is_empty() {
@@ -132,6 +193,30 @@ async fn mandar(server: &Arc<Server>, comando: &str) {
             .load()
             .handle_command(&CommandSender::Console.into_source(server), comando);
     }
+}
+
+/// Lo que puede seguir a un comando a medio escribir, y desde qué byte lo cambia. `n` vuelve tal cual: dice a qué
+/// pregunta contesta.
+fn completar(server: &Arc<Server>, n: &str, texto: &str) -> Value {
+    let comando = texto.strip_prefix('/').unwrap_or(texto);
+    let barra = texto.len() - comando.len();
+    let dispatcher = server.command_dispatcher.load();
+    let (desde, opciones): (usize, Vec<String>) = if comando.trim().is_empty() {
+        let todos = dispatcher.get_all_commands();
+        (0, todos.keys().map(ToString::to_string).collect())
+    } else {
+        let source = CommandSender::Console.into_source(server);
+        let propuestas = dispatcher.suggest_with_range(comando, &source);
+        let opciones = propuestas.suggestions.into_iter();
+        (
+            propuestas.range.start,
+            opciones
+                .take(PROPUESTAS)
+                .map(|p| p.text.cached_text().clone())
+                .collect(),
+        )
+    };
+    json!({ "t": "completar", "n": n, "desde": desde + barra, "opciones": opciones })
 }
 
 /// Cada segundo dice cómo va. Calla si no hay ticks nuevos: así el guardián sabe que está colgado.

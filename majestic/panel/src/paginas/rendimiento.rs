@@ -1,6 +1,11 @@
 //! Rendimiento: cuánto PC se lleva el servidor.
-use crate::{estilo::*, panel::Panel, piezas::*};
-use gpui::{ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px, relative};
+use super::nuevo::{eleccion, en_trozos, este_equipo, razones};
+use crate::{
+    estilo::*,
+    panel::{Editor, Panel},
+    piezas::*,
+};
+use gpui::{ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px};
 use majestic_host_nucleo::{
     ajustes::{Modo, Prioridad, Rendimiento, Variante},
     configuracion::Valor,
@@ -18,19 +23,9 @@ pub fn modos(elegido: Modo, mut cada: impl FnMut(Modo, gpui::Stateful<Div>) -> g
     let mut d = div().flex().gap(px(12.));
     for (i, (modo, dibujo, nombre, ayuda)) in MODOS.into_iter().enumerate() {
         let on = modo == elegido;
-        let t = if on { tarjeta_elegida() } else { plano() };
         d = d.child(cada(
             modo,
-            t.id(("modo", i))
-                .flex()
-                .flex_col()
-                .flex_basis(relative(0.))
-                .flex_grow(1.)
-                .min_w_0()
-                .gap(px(7.))
-                .p(px(16.))
-                .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff, 0.06))))
+            eleccion(("modo", i), on)
                 .child(icono(dibujo, 20., c(if on { VIOLETA } else { SUAVE })))
                 .child(texto(15., FontWeight::SEMIBOLD, c(TINTA)).child(nombre))
                 .child(texto(13., FontWeight::NORMAL, c(SUAVE)).line_height(px(18.)).child(ayuda)),
@@ -155,11 +150,29 @@ impl Panel {
                 poner.on_click(cx.listener(move |yo, _: &ClickEvent, _, cx| yo.poner_distancias(distancias, cx)))
             },
         );
+        let juegas = r.modo != Modo::Dedicado;
+        let recomienda = equipo::recomendar(&self.equipo, juegas);
+        let compresion = ahora("networking.java.compression.level");
+        let puesto = r
+            == Rendimiento { modo: recomienda.modo, sin_suspender: r.sin_suspender, ..Rendimiento::default() }
+            && vista == recomienda.distancias.vista.to_string()
+            && simulacion == recomienda.distancias.simulacion.to_string()
+            && (compresion.is_empty() || compresion == recomienda.compresion.to_string());
+        let recomendada = bloque("Recomendado para este PC", &este_equipo(&self.equipo))
+            .child(en_trozos(&recomienda))
+            .child(div().pt(px(14.)).pb(px(16.)).child(razones(&recomienda)))
+            .child(div().flex().items_center().gap(px(12.)).child(if puesto {
+                boton("recomendada-puesta", Tono::Estado, Tam::Chico).child("Ya lo tienes así")
+            } else {
+                con_icono("estrella", "Ponerlo así", "recomendada", Tono::Principal, Tam::Chico)
+                    .on_click(cx.listener(move |yo, _: &ClickEvent, _, cx| yo.poner_recomendado(juegas, cx)))
+            }));
         div()
             .flex()
             .flex_col()
             .gap(px(18.))
             .children(vivo.then(|| aviso("info", AMBAR, "Lo que cambies aquí se nota al reiniciar el servidor.")))
+            .child(recomendada)
             .child(
                 bloque("Para qué es este PC", "")
                     .child(modo)
@@ -224,6 +237,23 @@ impl Panel {
                 )
                 .child(nucleos),
             )
+    }
+
+    /// Todo lo de esta página como se recomienda: el modo sin nada a mano, las distancias y la compresión.
+    fn poner_recomendado(&mut self, juegas: bool, cx: &mut Context<Self>) {
+        let r = equipo::recomendar(&self.equipo, juegas);
+        self.rendir(
+            |de| *de = Rendimiento { modo: r.modo, sin_suspender: de.sin_suspender, ..Rendimiento::default() },
+            cx,
+        );
+        let clave = "networking.java.compression.level";
+        if let Some(Editor { config: Ok(config), cambios, .. }) = &mut self.editor
+            && config.poner(clave, Valor::Entero(r.compresion.into())).is_ok()
+        {
+            cambios.insert(format!("cfg:{clave}"));
+        }
+        self.escribir(&format!("cfg:{clave}"), &r.compresion.to_string(), cx);
+        self.poner_distancias(r.distancias, cx);
     }
 
     fn poner_distancias(&mut self, d: equipo::Distancias, cx: &mut Context<Self>) {

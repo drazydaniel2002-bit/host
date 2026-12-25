@@ -8,7 +8,7 @@ fn missing_values_are_written_without_resetting_explicit_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("pumpkin-config-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
-    let path = dir.join("pumpkin.toml");
+    let path = dir.join("core.toml");
     fs::write(
         &path,
         "default_gamemode = \"Creative\"\nforce_gamemode = true\naccepts-transfers = false\n[telemetry]\nenabled = false\n",
@@ -66,7 +66,7 @@ interval_secs = 600
 "#;
     let dir = std::env::temp_dir().join(format!("pumpkin-config-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
-    let path = dir.join("pumpkin.toml");
+    let path = dir.join("core.toml");
     fs::write(&path, source)?;
     let config = PumpkinConfig::load(&dir);
     let unchanged = fs::read_to_string(&path)?;
@@ -95,7 +95,7 @@ interval_secs = 600
         anvil.compression.algorithm,
         pumpkin_config::chunk::Compression::ZLib
     ));
-    assert!(config.telemetry.enabled);
+    assert!(!config.telemetry.enabled);
     assert_eq!(config.telemetry.interval_secs, 600);
     assert_eq!(unchanged, source);
     Ok(())

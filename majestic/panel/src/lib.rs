@@ -4,6 +4,7 @@ pub mod ansi;
 pub mod campo;
 pub mod estilo;
 pub mod grafica;
+mod hoja;
 mod paginas;
 pub mod panel;
 pub mod piezas;

@@ -72,6 +72,11 @@ fn main() {
 }
 
 async fn start() {
+    if let Some(plugins) = majestic::plugins_por_describir() {
+        initialize_runtime();
+        return majestic::describir(plugins).await;
+    }
+
     let command = match parse_startup_command(std::env::args().skip(1), warn_unknown_startup_arg) {
         Ok(command) => command,
         Err(error) => error.exit(),

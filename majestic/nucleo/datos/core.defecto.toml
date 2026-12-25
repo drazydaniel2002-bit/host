@@ -98,7 +98,7 @@ max_players = 1000
 view_distance = 16
 simulation_distance = 16
 keep_alive_time = 15
-motd = "A blazingly fast Pumpkin server!"
+motd = "A Majestic Core server"
 
 [networking.java.compression]
 enabled = true
@@ -140,12 +140,12 @@ page_max = 2560
 total_multiplier = 0.98
 
 [networking.bedrock]
-enabled = true
+enabled = false
 online_mode = true
 max_players = 1000
 view_distance = 16
 simulation_distance = 16
-motd = "A blazingly fast Pumpkin server!"
+motd = "A Majestic Core server"
 username_prefix = ""
 replace_username_spaces = true
 chunk_caching = true
@@ -201,7 +201,7 @@ swing = true
 
 [server_links]
 enabled = true
-bug_report = "https://github.com/Pumpkin-MC/Pumpkin/issues"
+bug_report = ""
 support = ""
 status = ""
 feedback = ""
@@ -241,13 +241,13 @@ enabled = true
 save_advancements = true
 
 [update_checker]
-enabled = true
+enabled = false
 notify_ops_on_join = true
 connect_timeout = 5000
 read_timeout = 5000
 
 [telemetry]
-enabled = true
-endpoint = "https://telemetry.pumpkinmc.org/v1/heartbeat"
+enabled = false
+endpoint = ""
 interval_secs = 300
 public = false

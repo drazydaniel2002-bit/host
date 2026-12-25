@@ -1,9 +1,9 @@
 //! Los servidores de este PC: crear, listar y borrar.
 use crate::{
-    ajustes::{Ajustes, Modo, Rendimiento},
+    ajustes::{Ajustes, Red, Rendimiento},
     cliente,
     configuracion::{Configuracion, Valor},
-    equipo::{self, Equipo},
+    equipo::{self, Distancias, Equipo},
     rutas,
 };
 use std::{
@@ -38,8 +38,15 @@ pub struct Nuevo {
     pub puerto: u16,
     /// Solo cuentas de Minecraft compradas.
     pub cuentas: bool,
+    /// Que entren también desde móviles y Windows con Bedrock.
     pub bedrock: bool,
-    pub rendimiento: Modo,
+    pub puerto_bedrock: u16,
+    pub rendimiento: Rendimiento,
+    /// `None`: las que le van a este PC en ese modo.
+    pub distancias: Option<Distancias>,
+    /// Nivel de compresión de la red, de 0 a 9.
+    pub compresion: u8,
+    pub abrir_router: bool,
 }
 
 impl Default for Nuevo {
@@ -53,7 +60,11 @@ impl Default for Nuevo {
             puerto: 25565,
             cuentas: true,
             bedrock: false,
-            rendimiento: Modo::default(),
+            puerto_bedrock: 19132,
+            rendimiento: Rendimiento::default(),
+            distancias: None,
+            compresion: 4,
+            abrir_router: false,
         }
     }
 }
@@ -89,7 +100,7 @@ pub fn crear(nuevo: &Nuevo, equipo: &Equipo) -> io::Result<String> {
     fs::create_dir(&carpeta)?;
     let hecho = (|| {
         let mut c = Configuracion::nueva(&carpeta);
-        let distancias = equipo::distancias(nuevo.rendimiento, equipo);
+        let distancias = nuevo.distancias.unwrap_or_else(|| equipo::distancias(nuevo.rendimiento.modo, equipo));
         let distancia = |d: u8| Valor::Entero(d.into());
         let valores = [
             ("default_gamemode", Valor::Texto(nuevo.modo_juego.clone())),
@@ -100,7 +111,13 @@ pub fn crear(nuevo: &Nuevo, equipo: &Equipo) -> io::Result<String> {
             ("networking.java.view_distance", distancia(distancias.vista)),
             ("networking.java.simulation_distance", distancia(distancias.simulacion)),
             ("networking.java.motd", Valor::Texto(nuevo.nombre.trim().to_string())),
+            ("networking.java.compression.level", Valor::Entero(nuevo.compresion.into())),
             ("networking.bedrock.enabled", Valor::Si(nuevo.bedrock)),
+            ("networking.bedrock.nethernet.address", Valor::Texto(format!("0.0.0.0:{}", nuevo.puerto_bedrock))),
+            ("networking.bedrock.online_mode", Valor::Si(nuevo.cuentas)),
+            ("networking.bedrock.compression.level", Valor::Entero(nuevo.compresion.into())),
+            // Una cuenta de Bedrock puede llamarse como una de Java: con el punto no se confunden.
+            ("networking.bedrock.username_prefix", Valor::Texto(".".into())),
             ("networking.bedrock.max_players", Valor::Entero(nuevo.jugadores.into())),
             ("networking.bedrock.view_distance", distancia(distancias.vista)),
             ("networking.bedrock.simulation_distance", distancia(distancias.simulacion)),
@@ -116,7 +133,8 @@ pub fn crear(nuevo: &Nuevo, equipo: &Equipo) -> io::Result<String> {
         Ajustes {
             nombre: nuevo.nombre.clone(),
             creado: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-            rendimiento: Rendimiento { modo: nuevo.rendimiento, ..Rendimiento::default() },
+            rendimiento: nuevo.rendimiento.clone(),
+            red: Red { abrir_router: nuevo.abrir_router },
             ..Ajustes::default()
         }
         .guardar(&carpeta)
@@ -127,13 +145,18 @@ pub fn crear(nuevo: &Nuevo, equipo: &Equipo) -> io::Result<String> {
     hecho.map(|()| id)
 }
 
-/// Un puerto que no use ya otro servidor de Majestic Host.
-pub fn puerto_para_uno_nuevo() -> u16 {
-    let usados: Vec<u16> = listar()
+/// Los puertos de Java y de Bedrock que no use ya otro servidor de Majestic Host.
+pub fn puertos_para_uno_nuevo() -> (u16, u16) {
+    let usados: Vec<_> = listar()
         .iter()
-        .filter_map(|s| Configuracion::leer(&s.carpeta).ok()?.direccion_java().map(|d| d.port()))
+        .filter_map(|s| Configuracion::leer(&s.carpeta).ok())
+        .map(|c| (c.direccion_java().map(|d| d.port()), c.direccion_bedrock().map(|d| d.port())))
         .collect();
-    (25565..=25665).find(|p| !usados.contains(p)).unwrap_or(25565)
+    let libre = |desde: u16, usado: &dyn Fn(u16) -> bool| (desde..=desde + 100).find(|p| !usado(*p)).unwrap_or(desde);
+    (
+        libre(25565, &|p| usados.iter().any(|(java, _)| *java == Some(p))),
+        libre(19132, &|p| usados.iter().any(|(_, bedrock)| *bedrock == Some(p))),
+    )
 }
 
 /// Borra un servidor apagado, con su mundo. Sus copias se quedan salvo que se pida.

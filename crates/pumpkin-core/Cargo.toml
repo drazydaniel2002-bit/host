@@ -94,6 +94,7 @@ rustc-hash.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 
 # System details & Rustc version
+socket2.workspace = true
 sysinfo.workspace = true
 
 flate2.workspace = true

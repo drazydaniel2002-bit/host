@@ -1,4 +1,4 @@
-//! La configuración del juego (`pumpkin.toml`): todas las opciones del motor, con su nombre y su explicación en
+//! La configuración del juego (`core.toml`): todas las opciones del motor, con su nombre y su explicación en
 //! español ([`crate::configuracion::catalogo`]), y cómo se cambian sin tocar lo demás del archivo.
 mod catalogo;
 
@@ -13,9 +13,11 @@ use std::{
 };
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-pub const ARCHIVO: &str = "pumpkin.toml";
+pub const ARCHIVO: &str = "core.toml";
+/// Como se llamaba antes. Los motores publicados hasta entonces solo conocen este nombre.
+const ANTIGUO: &str = "pumpkin.toml";
 /// Lo que escribe el motor en una carpeta vacía (`majestic-motor --init-settings`); el CI comprueba que sigue igual.
-const DEFECTO: &str = include_str!("../datos/pumpkin.defecto.toml");
+const DEFECTO: &str = include_str!("../datos/core.defecto.toml");
 
 static DEFECTOS: LazyLock<DocumentMut> = LazyLock::new(|| DEFECTO.parse().unwrap_or_default());
 
@@ -101,6 +103,19 @@ fn en_mapa<'a>(mapa: &Mapa, nombre: &'a str, campo: &'a str) -> Vec<&'a str> {
     camino
 }
 
+/// Deja el archivo con el nombre que entiende el motor que se va a encender.
+pub fn preparar(carpeta: &Path, motor_antiguo: bool) -> io::Result<()> {
+    let (de, a) = if motor_antiguo { (ARCHIVO, ANTIGUO) } else { (ANTIGUO, ARCHIVO) };
+    let (de, a) = (carpeta.join(de), carpeta.join(a));
+    if de.is_file() && !a.exists() { fs::rename(de, a) } else { Ok(()) }
+}
+
+/// Dónde está: con el nombre de ahora o, si solo hay ese, con el de antes.
+fn archivo(carpeta: &Path) -> PathBuf {
+    let (nuevo, antiguo) = (carpeta.join(ARCHIVO), carpeta.join(ANTIGUO));
+    if !nuevo.exists() && antiguo.is_file() { antiguo } else { nuevo }
+}
+
 pub struct Configuracion {
     ruta: PathBuf,
     documento: DocumentMut,
@@ -109,7 +124,7 @@ pub struct Configuracion {
 impl Configuracion {
     /// Una vacía con lo de Majestic: lo que no se diga lo pone el motor.
     pub fn nueva(carpeta: &Path) -> Self {
-        let mut nueva = Self { ruta: carpeta.join(ARCHIVO), documento: DocumentMut::new() };
+        let mut nueva = Self { ruta: archivo(carpeta), documento: DocumentMut::new() };
         for (clave, valor) in DE_MAJESTIC {
             nueva.escribir(&trozos(clave), &valor);
         }
@@ -117,7 +132,7 @@ impl Configuracion {
     }
 
     pub fn leer(carpeta: &Path) -> io::Result<Self> {
-        let ruta = carpeta.join(ARCHIVO);
+        let ruta = archivo(carpeta);
         let texto = match fs::read_to_string(&ruta) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::nueva(carpeta)),

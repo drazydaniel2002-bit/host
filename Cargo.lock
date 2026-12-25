@@ -2301,16 +2301,21 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "majestic-banco"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
  "bytes",
  "clap",
+ "pumpkin-auth",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
+ "pumpkin-world",
  "serde_json",
  "sysinfo",
  "tempfile",
  "tokio",
  "uuid",
+ "webrtc",
 ]
 
 [[package]]
@@ -3210,6 +3215,7 @@ dependencies = [
  "serde_repr",
  "sha1 0.11.0",
  "sha2 0.11.3",
+ "socket2",
  "subtle",
  "sysinfo",
  "tempfile",

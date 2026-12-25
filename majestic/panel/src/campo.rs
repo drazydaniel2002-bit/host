@@ -22,6 +22,8 @@ pub enum Suceso {
     /// Flecha arriba y abajo: la consola las usa para los comandos de antes.
     Arriba,
     Abajo,
+    /// Tabulador, en los campos que lo usan para completar.
+    Tab,
 }
 
 const DESHACER: usize = 100;
@@ -37,6 +39,7 @@ pub struct Campo {
     marcado: Option<Range<usize>>,
     maximo: usize,
     secreto: bool,
+    completa: bool,
     /// Cómo se dibujó la última vez, para el ratón.
     linea: Option<ShapedLine>,
     caja: Bounds<Pixels>,
@@ -75,6 +78,7 @@ impl Campo {
             marcado: None,
             maximo: 4096,
             secreto: false,
+            completa: false,
             linea: None,
             caja: Bounds::default(),
             corrido: px(0.),
@@ -84,6 +88,12 @@ impl Campo {
             escribiendo: false,
             _sale: sale,
         }
+    }
+
+    /// El tabulador no pasa al campo siguiente: se avisa con [`Suceso::Tab`].
+    pub fn que_completa(mut self) -> Self {
+        self.completa = true;
+        self
     }
 
     pub fn secreto(mut self) -> Self {
@@ -248,6 +258,7 @@ impl Campo {
             "escape" => cx.emit(Suceso::Escapa),
             "up" => cx.emit(Suceso::Arriba),
             "down" => cx.emit(Suceso::Abajo),
+            "tab" if self.completa && !m.shift => cx.emit(Suceso::Tab),
             "tab" if m.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
             _ => return,

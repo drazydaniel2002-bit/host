@@ -36,7 +36,7 @@ pub enum Tipo {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Opcion {
-    /// Como está en `pumpkin.toml`, con puntos.
+    /// Como está en `core.toml`, con puntos.
     pub clave: &'static str,
     pub nombre: &'static str,
     pub ayuda: &'static str,
@@ -266,7 +266,12 @@ pub const GESTIONADAS: &[(&str, &str)] = &[
     ("update_checker.notify_ops_on_join", "Las versiones nuevas del motor las da Majestic Host."),
     ("update_checker.connect_timeout", "Las versiones nuevas del motor las da Majestic Host."),
     ("update_checker.read_timeout", "Las versiones nuevas del motor las da Majestic Host."),
-    ("resource_pack.bedrock.packs", "Los paquetes de Bedrock llevan muchos datos cada uno: se ponen en pumpkin.toml."),
+    ("resource_pack.bedrock.packs", "Los paquetes de Bedrock llevan muchos datos cada uno: se ponen en core.toml."),
+    ("telemetry.enabled", "Tu servidor no manda datos a nadie."),
+    ("telemetry.endpoint", "Tu servidor no manda datos a nadie."),
+    ("telemetry.interval_secs", "Tu servidor no manda datos a nadie."),
+    ("telemetry.public", "Tu servidor no manda datos a nadie."),
+    ("telemetry.server_name", "Tu servidor no manda datos a nadie."),
 ];
 
 pub const MAPAS: &[Mapa] = &[
@@ -388,7 +393,7 @@ pub const SECCIONES: &[Seccion] = &[
                 "world.chunk.type",
                 "Formato del mundo",
                 Tipo::Eleccion(&[
-                    ("pump", "Pump (el más rápido)"),
+                    ("pump", "Majestic (el más rápido)"),
                     ("linear", "Linear (ocupa menos)"),
                     ("anvil", "Anvil (el de Minecraft)"),
                 ]),
@@ -654,7 +659,7 @@ pub const SECCIONES: &[Seccion] = &[
     Seccion {
         id: "bedrock",
         nombre: "Bedrock",
-        ayuda: "Móvil, consolas y Minecraft para Windows, en el mismo mundo que Java.",
+        ayuda: "Móviles y Minecraft para Windows, en el mismo mundo que Java.",
         opciones: &[
             si("networking.bedrock.enabled", "Dejar entrar desde Bedrock", ""),
             opcion_de(
@@ -807,7 +812,7 @@ pub const SECCIONES: &[Seccion] = &[
     Seccion {
         id: "plugins",
         nombre: "Plugins",
-        ayuda: "Los de Pumpkin (.wasm). Los de Bukkit o Fabric no sirven.",
+        ayuda: "Qué se les deja hacer. Se ponen y se quitan en la página Plugins.",
         opciones: &[
             si("plugins.enabled", "Cargar plugins", ""),
             si("plugins.hot_reload", "Recargar al cambiar un plugin", "Sin apagar el servidor.").avanzada(),
@@ -964,23 +969,6 @@ pub const SECCIONES: &[Seccion] = &[
             si("logging.threads", "Poner el nombre del hilo", "").avanzada(),
             si("logging.thread_ids", "Poner el número del hilo", "").avanzada(),
             si("logging.target", "Poner la parte del motor que habla", "").avanzada(),
-        ],
-    },
-    Seccion {
-        id: "estadisticas",
-        nombre: "Estadísticas de Pumpkin",
-        ayuda: "Datos de uso para los autores del motor. Majestic Host las deja apagadas.",
-        opciones: &[
-            si(
-                "telemetry.enabled",
-                "Mandar estadísticas",
-                "Cuántos juegan, con qué cliente, en qué idioma y cuánto rato, sin sus nombres.",
-            )
-            .avanzada(),
-            texto("telemetry.endpoint", "A dónde", "").avanzada(),
-            entero("telemetry.interval_secs", "Cada cuánto", 60, 86_400, "s", "").avanzada(),
-            si("telemetry.public", "Salir en su lista pública", "").avanzada(),
-            texto("telemetry.server_name", "Nombre en la lista", "").opcional().avanzada(),
         ],
     },
 ];

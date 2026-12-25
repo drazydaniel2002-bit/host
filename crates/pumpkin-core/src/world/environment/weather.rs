@@ -9,7 +9,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::
 use pumpkin_world::chunk::ChunkHeightmapType::{MotionBlocking, WorldSurface};
 use pumpkin_world::world::BlockAccessor;
 use pumpkin_world::world::BlockFlags;
-use rand::{RngExt, rng};
+use rand::{RngExt, rng, rngs::SmallRng};
 use std::sync::Arc;
 
 // Weather timing constants
@@ -196,12 +196,10 @@ impl World {
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
         random_tick_speed: i64,
+        thunderstorm: bool,
+        rand_gen: &mut SmallRng,
     ) {
-        if !self.level.is_chunk_loaded(&chunk_pos) {
-            return;
-        }
-        let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
+        if thunderstorm && rand_gen.random_range(0..100_000) == 0 {
             self.tick_thunder(chunk_pos);
         }
         let samples = random_tick_speed.max(0);

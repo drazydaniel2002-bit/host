@@ -1,7 +1,7 @@
 use crate::entity::player::Player;
 use base64::{Engine as _, engine::general_purpose};
 use core::error;
-use pumpkin_config::BasicConfiguration;
+use pumpkin_config::{BasicConfiguration, ENGINE_NAME};
 use pumpkin_data::packet::{CURRENT_MC_VERSION, LOWEST_SUPPORTED_MC_VERSION};
 use pumpkin_protocol::{
     Players, Sample, StatusResponse, Version,
@@ -52,7 +52,7 @@ impl Default for CachedBranding {
 }
 
 impl CachedBranding {
-    const BRAND: &'static str = "Pumpkin";
+    const BRAND: &'static str = ENGINE_NAME;
     const BRAND_BYTES: &'static [u8] = &{
         let brand = Self::BRAND.as_bytes();
         let len = brand.len();
@@ -230,7 +230,7 @@ impl Default for CachedStatus {
     fn default() -> Self {
         Self::new(
             &BasicConfiguration::default(),
-            "A blazingly fast Pumpkin server!",
+            "A Majestic Core server",
             1000,
         )
     }

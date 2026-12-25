@@ -11,14 +11,13 @@ use webrtc::{
     data_channel::DataChannel,
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfiguration,
-        RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceCandidateType, RTCIceConnectionState,
-        RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
-        SettingEngineBuilder,
+        RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState, RTCIceGatheringState,
+        RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
     },
 };
 
 use super::{
-    ice_router::{proxy_answer, proxy_offer},
+    ice_mux::{public_answer, usable_offer},
     identity::{add_server_identity, authenticate_client_offer},
     session::NetherNetSession,
     state::NetherNetState,
@@ -96,21 +95,15 @@ async fn negotiate_inner(
         gathering_notify: gathering_notify.clone(),
     });
 
-    let configuration = rtc_configuration(&state.stun_servers);
+    // Who joins by address already knows where we are.
+    let configuration = rtc_configuration(if direct_ip { &[] } else { &state.stun_servers });
 
-    let (offer, remote_candidates) = if direct_ip {
-        proxy_offer(&offer, state.ice_router.internal_addr())
+    let offer = if direct_ip {
+        usable_offer(&offer)
     } else {
-        (offer, Vec::new())
+        offer
     };
-    let peer = Box::pin(build_peer(
-        state,
-        configuration,
-        handler.clone(),
-        direct_ip,
-        advertised_ip,
-    ))
-    .await?;
+    let peer = Box::pin(build_peer(state, configuration, handler.clone(), direct_ip)).await?;
     let session = Arc::new(NetherNetSession::new(
         peer.clone(),
         client_public_key,
@@ -149,17 +142,7 @@ async fn negotiate_inner(
             .ok_or_else(|| "WebRTC did not produce a local description".to_string())?;
         let answer = remove_component_two_candidates(&answer.sdp);
         let answer = if direct_ip {
-            let (answer, ufrag, internal) = proxy_answer(
-                &answer,
-                advertised_ip,
-                state.ice_router.public_addr().port(),
-            )?;
-            session.set_ice_route(
-                state
-                    .ice_router
-                    .register(ufrag, internal, remote_candidates),
-            );
-            answer
+            public_answer(&answer, advertised_ip)
         } else {
             answer
         };
@@ -199,33 +182,19 @@ async fn build_peer(
     configuration: RTCConfiguration,
     handler: Arc<NetherNetEventHandler>,
     direct_ip: bool,
-    advertised_ip: Option<IpAddr>,
 ) -> Result<Arc<dyn PeerConnection>, String> {
-    let ice_bind_addr = if direct_ip {
-        // Direct connections are relayed through the router's loopback socket.
-        // Binding every interface would make the inner ICE source differ from
-        // the loopback route registered after SDP generation.
-        SocketAddr::new(state.ice_router.internal_addr().ip(), 0)
+    let builder = PeerConnectionBuilder::new()
+        .with_configuration(configuration)
+        .with_handler(handler);
+    let builder = if direct_ip {
+        builder.with_udp_mux(state.ice_mux.handle())
     } else {
-        SocketAddr::new(state.ice_local_addr.ip(), 0)
+        builder.with_udp_addrs(vec![SocketAddr::new(state.ice_local_addr.ip(), 0)])
     };
-    let mut setting_engine_builder = SettingEngineBuilder::default();
-    if direct_ip && let Some(external_ip) = advertised_ip {
-        setting_engine_builder = setting_engine_builder
-            .with_nat_1to1_ips(vec![external_ip.to_string()], RTCIceCandidateType::Host);
-    }
-    let setting_engine = setting_engine_builder.build();
     Ok(Arc::new(
-        Box::pin(
-            PeerConnectionBuilder::new()
-                .with_configuration(configuration)
-                .with_setting_engine(setting_engine)
-                .with_handler(handler)
-                .with_udp_addrs(vec![ice_bind_addr])
-                .build(),
-        )
-        .await
-        .map_err(|error| error.to_string())?,
+        Box::pin(builder.build())
+            .await
+            .map_err(|error| error.to_string())?,
     ))
 }
 

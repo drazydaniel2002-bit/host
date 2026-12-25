@@ -5,11 +5,11 @@ use crate::{
     configuracion::{Configuracion, SECCIONES},
     copias, equipo,
     equipo::Equipo,
-    guardian, motor, mundos,
+    guardian, motor, mundos, plugins,
     protocolo::{Aviso, Estado, EstadoCopia, Linea, Orden},
-    rutas,
+    puente, rutas,
     servidores::{self, Nuevo},
-    tareas,
+    tareas, tienda,
 };
 use std::{
     env, io,
@@ -26,8 +26,8 @@ Majestic Host: servidores de Minecraft con todo tu PC.
   lista                          los servidores que hay
   crear <nombre> [opciones]      uno nuevo
       --puerto N   --jugadores N   --semilla TEXTO   --modo survival|creative|adventure
-      --dificultad peaceful|easy|normal|hard   --para dedicado|compartido|ligero
-      --sin-cuentas   --bedrock
+      --dificultad peaceful|easy|normal|hard   --sin-cuentas   --bedrock   --hilos N
+      --para este-pc|dedicado|compartido|ligero   (este-pc: mira el PC y elige)
   encender <id>                  lo enciende y espera a que se pueda entrar
   apagar <id>                    guarda el mundo y lo apaga
   reiniciar <id>
@@ -40,9 +40,15 @@ Majestic Host: servidores de Minecraft con todo tu PC.
   copias <id>
   restaurar <id> <archivo>       vuelve a una copia (apagado)
   mundo <id> <carpeta>           trae un mundo que ya tienes y lo deja puesto (apagado)
+  plugins <id>                   los que tiene, qué piden y si van a cargar
+  permitir <id> <archivo> [permisos]   decide un plugin: concede esos permisos y niega los demás
+  tienda [texto]                 los que se pueden bajar
+  instalar <id> <número>         baja uno gratuito de la tienda
+  anadir <id> <archivo>          copia un plugin tuyo (.wasm, o .jar con el puente)
+  puente <id> [poner|quitar|memoria <MB>]   el que hace funcionar los .jar de Paper y Spigot
   borrar <id> --de-verdad        borra el servidor y su mundo (las copias se quedan)
   motor [bajar]                  la versión del motor, o la baja
-  equipo                         lo que tiene este PC y cómo se reparte
+  equipo                         lo que tiene este PC y qué se le recomienda
 ";
 
 pub fn ejecutar(argumentos: &[String]) -> ExitCode {
@@ -114,8 +120,10 @@ fn hacer(orden: &str, resto: &[&str]) -> io::Result<()> {
             let (_conexion, avisos) = conectar(&id, 0)?;
             let limite = Instant::now() + Duration::from_secs(3);
             let (mut estado, mut medida, mut gente) = (None, None, None);
-            while Instant::now() < limite && (medida.is_none() || gente.is_none()) {
-                match avisos.recv_timeout(Duration::from_millis(1500)) {
+            // Primero llega lo que ha pasado, medida a medida; lo de ahora es lo último cuando se queda callado.
+            while Instant::now() < limite {
+                let espera = if medida.is_some() && gente.is_some() { 100 } else { 1500 };
+                match avisos.recv_timeout(Duration::from_millis(espera)) {
                     Ok(Some(Aviso::Estado { estado: e })) => {
                         let seguir = e.encendido();
                         estado = Some(e);
@@ -243,9 +251,70 @@ fn hacer(orden: &str, resto: &[&str]) -> io::Result<()> {
             Some(m) => writeln!(salida, "{}", m.ruta.display()),
             None => Err(malo("no hay motor en este PC: majestic-host-cli motor bajar")),
         },
+        ("plugins", [id]) => {
+            let carpeta = rutas::servidor(&servidor(id)?);
+            let motor = motor::localizar(Equipo::sin_disco().avx2).ok_or_else(|| malo("no hay motor en este PC"))?;
+            plugins::describir(&carpeta, &motor.ruta)?;
+            for (plugin, ficha, situacion) in plugins::mirar(&carpeta) {
+                let ficha = ficha.unwrap_or_default();
+                writeln!(salida, "{}  {} {}  {situacion:?}", plugin.nombre, ficha.nombre, ficha.version)?;
+            }
+            Ok(())
+        }
+        ("permitir", [id, archivo, permisos @ ..]) => {
+            let carpeta = rutas::servidor(&servidor(id)?);
+            let plugin = plugins::listar(&carpeta)
+                .into_iter()
+                .find(|p| p.nombre == *archivo)
+                .ok_or_else(|| malo("ese plugin no está"))?;
+            let permisos: Vec<String> = permisos.iter().map(ToString::to_string).collect();
+            plugins::decidir(&carpeta, &plugin, &permisos, true)
+        }
+        ("tienda", palabras) => {
+            let busca = palabras.join(" ").to_lowercase();
+            for p in tienda::traer().map_err(malo)?.iter().filter(|p| p.name.to_lowercase().contains(&busca)) {
+                writeln!(salida, "{:>5}  {} {} de {}  {:?}", p.id, p.name, p.version, p.dev_name, p.vale())?;
+            }
+            Ok(())
+        }
+        ("instalar", [id, numero]) => {
+            let carpeta = rutas::servidor(&servidor(id)?);
+            let todos = tienda::traer().map_err(malo)?;
+            let plugin =
+                todos.iter().find(|p| p.id.to_string() == *numero).ok_or_else(|| malo("no está en la tienda"))?;
+            let ruta = tienda::instalar(&carpeta, plugin).map_err(malo)?;
+            writeln!(salida, "{}", ruta.display())
+        }
+        ("anadir", [id, archivo]) => plugins::anadir(&rutas::servidor(&servidor(id)?), archivo.as_ref()),
+        ("puente", [id, que @ ..]) => {
+            let carpeta = rutas::servidor(&servidor(id)?);
+            match que {
+                [] => {}
+                ["poner"] => puente::poner(&carpeta, |_, _| true).map_err(malo)?,
+                ["quitar"] => puente::quitar(&carpeta)?,
+                ["memoria", mb] => {
+                    let mb = mb.parse().ok().filter(|n| *n >= 256).ok_or_else(|| malo("los MB, de 256 en adelante"))?;
+                    puente::poner_memoria(&carpeta, mb)?;
+                }
+                _ => return Err(malo("puente <id> [poner|quitar|memoria <MB>]")),
+            }
+            writeln!(salida, "{:?}", puente::estado(&carpeta))?;
+            for p in puente::listar(&carpeta) {
+                writeln!(salida, "{}{}", p.nombre, if p.activo { "" } else { " (desactivado)" })?;
+            }
+            Ok(())
+        }
         ("equipo", _) => {
             let e = Equipo::leer(&rutas::datos());
             writeln!(salida, "{e:#?}")?;
+            for juegas in [true, false] {
+                writeln!(
+                    salida,
+                    "{}: {:#?}",
+                    if juegas { "Jugando en él" } else { "Solo servidor" },
+                    equipo::recomendar(&e, juegas)
+                )?;
+            }
             for modo in [Modo::Dedicado, Modo::Compartido, Modo::Ligero] {
                 let r = equipo::reparto(&crate::ajustes::Rendimiento { modo, ..Default::default() }, &e);
                 writeln!(salida, "{modo:?}: {r:?} {:?}", equipo::distancias(modo, &e))?;
@@ -270,7 +339,8 @@ fn servidor(id: &str) -> io::Result<String> {
 }
 
 fn nuevo(nombre: &str, opciones: &[&str]) -> io::Result<Nuevo> {
-    let mut n = Nuevo { nombre: nombre.to_string(), puerto: servidores::puerto_para_uno_nuevo(), ..Nuevo::default() };
+    let (puerto, puerto_bedrock) = servidores::puertos_para_uno_nuevo();
+    let mut n = Nuevo { nombre: nombre.to_string(), puerto, puerto_bedrock, ..Nuevo::default() };
     let mut o = opciones.iter();
     while let Some(opcion) = o.next() {
         let mut valor =
@@ -290,14 +360,22 @@ fn nuevo(nombre: &str, opciones: &[&str]) -> io::Result<Nuevo> {
             "--dificultad" => n.dificultad = valor()?,
             "--sin-cuentas" => n.cuentas = false,
             "--bedrock" => n.bedrock = true,
-            "--para" => {
-                n.rendimiento = match valor()?.as_str() {
-                    "dedicado" => Modo::Dedicado,
-                    "compartido" => Modo::Compartido,
-                    "ligero" => Modo::Ligero,
-                    otro => return Err(malo(format!("--para: «{otro}» no es dedicado, compartido ni ligero"))),
+            "--para" => match valor()?.as_str() {
+                "este-pc" => {
+                    let r = equipo::recomendar(&Equipo::leer(&rutas::datos()), true);
+                    n.rendimiento.modo = r.modo;
+                    n.distancias = Some(r.distancias);
+                    n.jugadores = r.jugadores;
+                    n.compresion = r.compresion;
                 }
-            }
+                "dedicado" => n.rendimiento.modo = Modo::Dedicado,
+                "compartido" => n.rendimiento.modo = Modo::Compartido,
+                "ligero" => n.rendimiento.modo = Modo::Ligero,
+                otro => {
+                    return Err(malo(format!("--para: «{otro}» no es este-pc, dedicado, compartido ni ligero")));
+                }
+            },
+            "--hilos" => n.rendimiento.hilos = numero(valor()?)?.try_into().unwrap_or(u16::MAX),
             otra => return Err(malo(format!("no entiendo {otra}"))),
         }
     }

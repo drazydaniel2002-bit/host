@@ -1,11 +1,12 @@
 //! Traer un mundo que ya existe (de un jugador, de otro servidor o de Majestic Launcher) y saber cuáles tiene cada servidor.
 use crate::{
     configuracion::{Configuracion, Valor},
-    copias, rutas,
+    copias, rutas, sistema,
 };
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 const DATOS: &str = "level.dat";
@@ -91,6 +92,40 @@ pub fn importar(origen: &Path, carpeta: &Path, mut progreso: impl FnMut(u64, u64
 pub fn poner(carpeta: &Path, nombre: &str) -> io::Result<()> {
     let mut c = Configuracion::leer(carpeta)?;
     c.poner("default_level_name", Valor::Texto(nombre.into())).map_err(io::Error::other)?;
+    c.guardar()
+}
+
+/// Cómo guarda el motor los chunks: el suyo, el de Minecraft (lo abren otros programas) y el que menos ocupa.
+pub const FORMATOS: [(&str, &str); 3] =
+    [("pump", "Majestic, rápido"), ("anvil", "Anvil, de Minecraft"), ("linear", "Linear, pequeño")];
+
+/// Pasa el mundo puesto a otro formato, con el servidor apagado. Se hace antes una copia: el motor borra los archivos
+/// de antes en cuanto termina.
+pub fn convertir(id: &str, formato: &str, motor: &Path) -> io::Result<()> {
+    if !FORMATOS.iter().any(|(f, _)| *f == formato) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ese formato no existe"));
+    }
+    let carpeta = rutas::servidor(id);
+    let peticion = copias::Peticion {
+        carpeta: &carpeta,
+        destino: &copias::carpeta(id),
+        automatica: false,
+        nota: "antes de cambiar el formato del mundo",
+        nivel: 3,
+    };
+    copias::hacer(&peticion, |_, _| true)?;
+    let mut orden = Command::new(motor);
+    orden.args(["--convert-world", formato]).current_dir(&carpeta).stdin(Stdio::null());
+    sistema::preparar_motor(&mut orden, &[]);
+    let salida = orden.output()?;
+    if !salida.status.success() {
+        let texto = [salida.stdout, salida.stderr].concat();
+        let texto = crate::guardian::sin_colores(&String::from_utf8_lossy(&texto));
+        let ultima = texto.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("el motor no pudo convertirlo");
+        return Err(io::Error::other(ultima.trim().to_string()));
+    }
+    let mut c = Configuracion::leer(&carpeta)?;
+    c.poner("world.chunk.type", Valor::Texto(formato.into())).map_err(io::Error::other)?;
     c.guardar()
 }
 

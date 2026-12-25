@@ -1,129 +1,61 @@
-<div align="center">
+# Majestic Host
 
-# Pumpkin
+Monta y lleva tu propio servidor de Minecraft en tu PC, sin pagar un hosting. Con motor propio, **Majestic Core**, escrito
+entero en Rust para que el servidor y el juego quepan en la misma máquina.
 
-[![CI](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml/badge.svg)](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml)
-[![Matrix](https://img.shields.io/matrix/pumpkin:pumpkinmc.org?server_fqdn=matrix.pumpkinmc.org&fetchMode=summary&label=Matrix&logo=matrix&logoColor=ffffff&color=0DBD8B)](https://matrix.to/#/#pumpkin:pumpkinmc.org)
-[![Discord](https://img.shields.io/discord/1268592337445978193.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/wT8XjrjKkf)
-[![License: GPL](https://img.shields.io/badge/License-GPLv3-yellow.svg)](https://opensource.org/licenses/gpl-3-0)
+**[Descargar MajesticHost.exe](https://github.com/drazydaniel2002-bit/host/releases/download/majestic-host/MajesticHost.exe)** (Windows de 64 bits, siempre la última)
 
-[Website](https://pumpkinmc.org/) • [Download](https://pumpkinmc.org/download/) • [Docs](https://docs.pumpkinmc.org/) • [Matrix](https://matrix.to/#/#pumpkin:pumpkinmc.org) • [Discord](https://discord.gg/wT8XjrjKkf)
+Ábrelo, pulsa **Crear un servidor** y ya está: la primera vez baja el motor y después enciende en menos de un segundo.
 
-</div>
+## Majestic Core frente a Paper y Purpur
 
-[Pumpkin](https://pumpkinmc.org/) is a Minecraft server built entirely in Rust, offering a fast, efficient,
-and customizable experience. It prioritizes performance and player enjoyment while adhering to the core mechanics of the game.
-<div align="center">
+| | Majestic Core | Paper | Purpur | |
+|---|---|---|---|---|
+| De apagado a jugando, en un mundo nuevo | **6 s** | 35 s | 35 s | 5,7 veces antes |
+| Memoria, encendido y sin nadie | **90 MB** | 888 MB | 963 MB | 10 veces menos |
+| Memoria, seis jugadores explorando | **247 MB** | 1.226 MB | 1.325 MB | 5 veces menos |
+| Procesador por cada chunk explorado | **3,1 ms** | 14,1 ms | 11,5 ms | 4 veces menos |
+| Procesador, 600 criaturas y seis jugadores | **0,27 núcleos** | 0,49 | 0,50 | un 45 % menos |
 
-![Pumpkin Chunk Loading](./assets/pumpkin-chunk-loading.webp)
+Y con seis jugadores de **Bedrock** entre 600 criaturas:
 
-</div>
+| | Majestic Core | Paper con Geyser | |
+|---|---|---|---|
+| Procesador | **0,39 núcleos** | 1,01 núcleos | un 60 % menos |
+| Memoria | **247 MB** | 1.964 MB | 8 veces menos |
 
-> [!IMPORTANT]
-> Pumpkin is currently under heavy development.
->
-> [See what needs to be done before the 1.0.0 Release](https://github.com/Pumpkin-MC/Pumpkin/issues/449)
+Cómo se ha medido, y dónde no hay ventaja, en [majestic/docs/MOTOR.md](majestic/docs/MOTOR.md#frente-a-paper-y-purpur).
 
-## Quick Start
+## Lo que hace
 
-Install on Linux / macOS:
+- **Recomendado para tu PC**: mira tu procesador y tu memoria y propone la configuración. También hay otras ya hechas y el
+  modo a mano, con cada opción por separado.
+- **Java, y Bedrock si quieres**: un interruptor. El puente de Bedrock va dentro del motor; apagado no gasta nada.
+- **Plugins**: los nuestros en Rust y WebAssembly, encerrados con los permisos que les des. Y con un puente opcional, los
+  `.jar` de Paper, como LuckPerms o EssentialsX.
+- **Consola** en vivo con historial y autocompletado, archivos, configuración entera explicada en español, copias, tareas a
+  su hora, jugadores, y el puerto del router.
+- **Sigue encendido aunque cierres la ventana.** Si se cae, vuelve solo; si se cuelga, lo reinicia.
 
-```sh
-curl -sSfL https://pumpkinmc.org/install.sh | sh
-```
+También se maneja sin ventana, con `majestic-host-cli`.
 
-Or grab a prebuilt binary from the [Download page](https://pumpkinmc.org/download/) (also available on [GitHub Releases](https://github.com/Pumpkin-MC/Pumpkin/releases)). See the [Quick Start guide](https://docs.pumpkinmc.org/#quick-start) and [Documentation](https://docs.pumpkinmc.org/) for setup details.
+## Lo que todavía no
 
-Prebuilt Linux binaries require glibc. Alpine Linux uses musl, so the binaries do not run on a standard Alpine installation. On an Alpine host with Docker, use the [official Pumpkin container image](https://docs.pumpkinmc.org/#docker), which includes a glibc-based userspace.
+- Mods de servidor de Forge, Fabric o NeoForge.
+- Los plugins de Paper que se meten en las tripas del servidor de Mojang.
+- Versiones de Minecraft que no sean la 26.4.
 
-## Goals
+## Por dentro
 
-- **Performance**: Leveraging multi-threading for maximum speed and efficiency.
-- **Compatibility**: Supports the latest Java & Bedrock Minecraft server version while adhering to vanilla game mechanics.
-- **Security**: Prioritizes security by preventing known security exploits.
-- **Flexibility**: Highly configurable, with the ability to disable unnecessary features.
-- **Extensibility**: Provides a foundation for plugin development.
+| Pieza | Dónde | Licencia |
+|---|---|---|
+| Majestic Core, el motor | la raíz | GPL-3.0 |
+| Núcleo: servidores, guardián, configuración, copias, red | [`majestic/nucleo`](majestic/nucleo) | LGPL-3.0 |
+| Panel: `MajesticHost.exe` | [`majestic/panel`](majestic/panel) | LGPL-3.0 |
 
-## Features
+- [Cómo está hecho y cómo se trabaja en él](majestic/LEEME.md)
+- [Lo que cambia en el motor y lo que se ha medido](majestic/docs/MOTOR.md)
+- [Cómo meterlo en Majestic Launcher](majestic/docs/INTEGRACION.md)
+- [Créditos y licencias](AVISOS.md)
 
-- [x] Configuration (toml)
-- [Tracking: Protocol](https://github.com/Pumpkin-MC/Pumpkin/issues/1401)
-  - [x] Server Status/Ping
-  - [x] Encryption
-  - [x] Packet Compression
-  - [x] Java Edition
-  - [x] Bedrock Edition (W.I.P)
-  - ...
-- [Tracking: World](https://github.com/Pumpkin-MC/Pumpkin/issues/1403)
-  - [x] Player Tab-list
-  - [x] Scoreboard
-  - [x] World Loading
-  - [x] World Time
-  - [x] World Borders
-  - [x] World Saving
-  - [x] Lighting
-  - [x] Entity Spawning
-  - [x] Bossbar
-  - [x] Chunk Loading (Vanilla, Linear, Pump)
-  - [Chunk Generation](https://github.com/Pumpkin-MC/Pumpkin/issues/36)
-  - [x] Chunk Saving (Vanilla, Linear, Pump)
-  - [Redstone](https://github.com/Pumpkin-MC/Pumpkin/issues/1402)
-  - [x] Liquid Physics
-  - ...
-- [Tracking: Player](https://github.com/Pumpkin-MC/Pumpkin/issues/1405)
-  - [x] Skins
-  - [x] Teleport
-  - [x] Movement
-  - [x] Animation
-  - [x] Inventory
-  - [Combat](https://github.com/Pumpkin-MC/Pumpkin/issues/1404)
-  - [x] Experience
-  - [x] Hunger
-  - [X] Off Hand
-  - [X] Advancements (W.I.P)
-  - [x] Eating
-  - ...
-- Entities
-  - [x] Non-Living (Minecart, Eggs...) (W.I.P)
-  - [x] Entity Effects
-  - [x] Players
-  - [x] Mobs (W.I.P)
-  - [x] Animals (W.I.P)
-  - [Entity AI](https://github.com/Pumpkin-MC/Pumpkin/issues/1406)
-  - [x] Boss (W.I.P)
-  - [x] Villagers (W.I.P)
-  - [X] Entity Saving
-- Server
-  - [Plugins](https://github.com/Pumpkin-MC/Pumpkin/issues/1407)
-  - [x] Query
-  - [x] [Minecraft Server Management Protocol (MSMP)](https://minecraft.wiki/w/Minecraft_Server_Management_Protocol)
-  - [x] Inventories
-  - [x] Particles
-  - [x] Chat
-  - [Commands](https://github.com/Pumpkin-MC/Pumpkin/issues/15)
-  - [x] Permissions
-  - [x] Translations
-- Proxy
-  - [x] [BungeeCord](https://github.com/SpigotMC/BungeeCord)
-  - [x] [BungeeGuard](https://github.com/lucko/BungeeGuard)
-  - [x] [Velocity](https://github.com/PaperMC/Velocity)
-
-<!-- Check out our [Github Project](https://github.com/orgs/Pumpkin-MC/projects/3) to see current progress. -->
-
-## Contributions
-
-Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md)
-
-## Communication
-
-Consider joining [our Matrix space](https://matrix.to/#/#pumpkin:pumpkinmc.org) (or alternatively [our Discord server](https://discord.gg/wT8XjrjKkf), which is bridged with Matrix) to stay up-to-date on events, updates, and connect with other members.
-
-## Funding
-
-If you want to fund me and help the project, check out the [Donation Page](https://pumpkinmc.org/donate/).
-
-## License & Attribution
-
-* **Pumpkin Server**: Licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
-* **Plugin API (`pumpkin-plugin-api` & `pumpkin-plugin-wit`)**: Dual-licensed under [MIT](crates/pumpkin-plugin-api/LICENSE-MIT) OR [Apache-2.0](crates/pumpkin-plugin-api/LICENSE-APACHE) for maximum flexibility when writing plugins.
-* **Third-Party Assets & Data**: Bedrock mappings, protocol conversion data, and Minecraft assets are subject to their respective licenses and attribution terms. See [assets/NOTICE.md](assets/NOTICE.md) for full details.
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

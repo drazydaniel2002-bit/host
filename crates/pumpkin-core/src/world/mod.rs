@@ -164,8 +164,8 @@ use pumpkin_world::{
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
-use rand::rng;
 use rand::seq::{IndexedRandom, SliceRandom};
+use rand::{SeedableRng, rng, rngs::SmallRng};
 use scoreboard::Scoreboard;
 use time::LevelTime;
 
@@ -195,6 +195,9 @@ pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 /// Vanilla `ServerLevel.runBlockEvents` broadcast range.
 const BLOCK_EVENT_RANGE: f64 = 64.0;
+/// Entities each thread takes when all it does is look at them: with fewer, waking the thread up
+/// costs more than what it does.
+const LIGHT_WORK: usize = 512;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 const fn bedrock_dimension_id(dimension: &Dimension) -> i32 {
@@ -394,7 +397,6 @@ pub struct World {
     block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
-    spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
     block_change_buffer: std::sync::Mutex<Vec<(BlockPos, BlockStateId)>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
@@ -606,7 +608,6 @@ impl World {
             block_ticks_this_tick: std::sync::Mutex::default(),
             unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
             block_change_buffer: std::sync::Mutex::new(Vec::new()),
-            spawning_chunks: std::sync::Mutex::new(Vec::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
             portal_tickets: std::sync::Mutex::default(),
@@ -1612,6 +1613,7 @@ impl World {
     ) -> Vec<&'a Arc<dyn EntityBase>> {
         entities
             .par_iter()
+            .with_min_len(LIGHT_WORK)
             .filter(|entity| {
                 let base = entity.get_entity();
                 let chunk = base.chunk_pos.load();
@@ -1674,9 +1676,13 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        self.players.load().par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
+        self.players
+            .load()
+            .par_iter()
+            .with_min_len(4)
+            .for_each(|player| {
+                player.process_inbound_packets();
+            });
         for player in self.players_in_credits.load().iter() {
             player.process_inbound_packets();
         }
@@ -1847,11 +1853,14 @@ impl World {
             order::set_entity_order(None);
             // Position riders outside the parallel workers, including links established
             // externally after the tick was planned.
-            tickable.par_iter().for_each(|entity| {
-                if !entity.is_passenger() && entity.get_entity().has_passengers() {
-                    crate::entity::ride_tick_riders(entity.as_ref());
-                }
-            });
+            tickable
+                .par_iter()
+                .with_min_len(LIGHT_WORK)
+                .for_each(|entity| {
+                    if !entity.is_passenger() && entity.get_entity().has_passengers() {
+                        crate::entity::ride_tick_riders(entity.as_ref());
+                    }
+                });
         } else {
             let ticking = std::cell::OnceCell::new();
             for (index, entity) in tickable.iter().enumerate() {
@@ -2004,6 +2013,7 @@ impl World {
                 }
                 let reports: Vec<_> = tickable
                     .par_iter()
+                    .with_min_len(LIGHT_WORK)
                     .map(|entity| entity_islands::EntityReach::of(entity.as_ref(), islands_config))
                     .collect();
                 let block_write_checks: Vec<_> = reports
@@ -2434,10 +2444,6 @@ impl World {
                     }
                 }
             });
-        *self
-            .tick_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = tick_data;
 
         // 4. Calculate Spawn List (Sequential setup)
         let spawn_state = self.spawn_state.load();
@@ -2453,34 +2459,26 @@ impl World {
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+        let mut weather_rng = SmallRng::from_rng(&mut rng());
+        let thunderstorm = self.is_raining() && self.is_thundering();
+        for &(chunk_pos, _) in &tick_data.active_chunks {
+            self.tick_chunk_weather(chunk_pos, random_tick_speed, thunderstorm, &mut weather_rng);
         }
 
         // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.
-        let mut spawning_chunks = std::mem::take(
-            &mut *self
-                .spawning_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for pos in active_chunks.iter() {
-            if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
-                spawning_chunks.push((*pos, chunk));
-            }
-        }
+        let spawning_chunks = &mut tick_data.active_chunks;
         if !spawn_list.is_empty() {
-            spawning_chunks.shuffle(&mut rng());
+            spawning_chunks.shuffle(&mut weather_rng);
         }
-        for (pos, chunk) in &spawning_chunks {
+        for (pos, chunk) in spawning_chunks.iter() {
             chunk.inhabited_time.fetch_add(1, Relaxed);
             self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state);
         }
         spawning_chunks.clear();
         *self
-            .spawning_chunks
+            .tick_data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawning_chunks;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = tick_data;
 
         if spawn_mobs && self.dimension == Dimension::OVERWORLD {
             self.phantom_spawner.tick(self, spawn_enemies);
@@ -2743,7 +2741,7 @@ impl World {
             yaw,
             level_settings,
             level_id: String::new(),
-            level_name: "Pumpkin world".to_string(),
+            level_name: "world".to_string(),
             premium_world_template_id: String::new(),
             is_trial: false,
             // Vanilla rewind window so a tick-tagged `SetActorMotion` can replay a jump
@@ -2771,7 +2769,7 @@ impl World {
             // TODO Make this unique
             multiplayer_correlation_id: Uuid::default().to_string(),
             enable_itemstack_net_manager: true,
-            server_version: "Pumpkin Rust Server".to_string(),
+            server_version: pumpkin_config::ENGINE_NAME.to_string(),
             compound_id: 10,
             compound_len: VarUInt(0),
             compound_end: 0,

@@ -28,6 +28,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -154,6 +155,9 @@ pub struct TickData {
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
     pub chunks_waiting_for_entities: Vec<Vector2<i32>>,
+    /// The active chunks that are loaded, so the rest of the tick need not look them up again.
+    /// Whoever ticks empties it, or they would stay in memory.
+    pub active_chunks: Vec<(Vector2<i32>, SyncChunk)>,
     scheduled_chunks: Vec<Vector2<i32>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
@@ -166,6 +170,7 @@ impl TickData {
         self.random_ticks.clear();
         self.scheduled_chunks.clear();
         self.chunks_waiting_for_entities.clear();
+        self.active_chunks.clear();
     }
 }
 
@@ -774,13 +779,19 @@ impl Level {
         let samples_per_section = random_tick_speed.max(0);
         ticks.clear();
         ticks.random_ticks.reserve(active_chunks.len() * 3);
+        ticks.active_chunks.reserve(active_chunks.len());
+        // Tens of thousands of samples per tick, and nobody gains from guessing them.
+        let mut rng = SmallRng::from_rng(&mut rand::rng());
         self.tick_clock.fetch_add(1, Ordering::Relaxed);
         self.apply_entity_tick_updates(ticks);
 
         // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
-            if let Some(chunk) = self.loaded_chunks.get(pos) {
-                let chunk = chunk.value();
+            let chunk = self
+                .loaded_chunks
+                .get(pos)
+                .map(|chunk| Arc::clone(chunk.value()));
+            if let Some(chunk) = chunk {
                 let chunk_x_base = chunk.x * 16;
                 let chunk_z_base = chunk.z * 16;
                 let section_count = chunk.section.count;
@@ -800,7 +811,7 @@ impl Level {
                     {
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
+                            let r = rng.next_u32();
                             let x_offset = (r & 0xF) as usize;
                             let z_offset = (r >> 8 & 0xF) as usize;
                             let y_in_section = ((r >> 4) & 0xF) as usize;
@@ -822,6 +833,7 @@ impl Level {
                         }
                     }
                 }
+                ticks.active_chunks.push((*pos, chunk));
             }
         }
 

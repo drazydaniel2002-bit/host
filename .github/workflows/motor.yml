@@ -1,5 +1,5 @@
 name: motor
-# El motor de Majestic Host (Pumpkin con lo nuestro) para Windows y Linux, el normal y el de AVX2. Cada uno se enciende
+# El motor de Majestic Host (Majestic Core) para Windows y Linux, el normal y el de AVX2. Cada uno se enciende
 # y se mide con gente dentro antes de publicarse. Desde main queda en la Release `motor`, de donde lo baja el panel.
 
 on:
@@ -97,7 +97,7 @@ jobs:
       - run: cargo fmt --all --check
       - name: Pruebas de lo que toca Majestic Host
         run: cargo test --locked -p pumpkin-util -p pumpkin-world -p pumpkin-core -p pumpkin
-      - name: Clippy, con las reglas de Pumpkin
+      - name: Clippy, con las reglas del motor
         run: >-
           cargo clippy --locked --all-targets -p pumpkin-util -p pumpkin-world -p pumpkin-core -p pumpkin
           -p majestic-banco -- -D warnings
@@ -133,10 +133,11 @@ jobs:
           python3 majestic/ci/ficha.py dist Cargo.toml "$GITHUB_SHA" > motor.json
           cat motor.json
           cat > notas.md <<EOF
-          El motor de Majestic Host, compilado de \`${GITHUB_SHA}\`. No hace falta bajarlo a mano: lo baja el panel.
+          **Majestic Core**, el motor de Majestic Host, compilado de \`${GITHUB_SHA}\`. No hace falta bajarlo a mano: lo baja
+          el panel.
 
-          Es [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) con los cambios de \`majestic/docs/MOTOR.md\`, bajo la
-          GPL-3.0; su código es el de este repositorio en ese commit. \`-v3\` es para procesadores con AVX2 (2013 en
+          GPL-3.0; su código es el de este repositorio en ese commit
+          ([licencias y créditos](https://github.com/${GITHUB_REPOSITORY}/blob/main/AVISOS.md)). \`-v3\` es para procesadores con AVX2 (2013 en
           adelante); el otro vale para cualquiera de 64 bits.
 
           NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

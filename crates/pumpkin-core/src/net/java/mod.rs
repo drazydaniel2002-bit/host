@@ -91,6 +91,7 @@ use crate::entity::player::Player;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
+    tick_hold::TickHold,
 };
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
@@ -233,7 +234,7 @@ pub struct JavaClient {
     /// Consecutive ticks the player has been floating a non-flying vehicle.
     pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
-    suspend_flushing: Arc<AtomicBool>,
+    tick_hold: Arc<TickHold>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
 }
@@ -281,14 +282,14 @@ impl JavaClient {
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
-            suspend_flushing: Arc::new(AtomicBool::new(false)),
+            tick_hold: Arc::default(),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
     pub fn suspend_flushing(&self) {
-        self.suspend_flushing.store(true, Ordering::Release);
+        self.tick_hold.hold();
     }
 
     pub fn reset_flying_ticks(&self) {
@@ -302,12 +303,17 @@ impl JavaClient {
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
     pub fn resume_flushing(&self) {
-        self.flush_channel();
-        self.suspend_flushing.store(false, Ordering::Release);
+        self.queue_flush();
+        self.tick_hold.release();
     }
 
     /// Flushes Channel even while suspended.
     pub fn flush_channel(&self) {
+        self.queue_flush();
+        self.tick_hold.hurry();
+    }
+
+    fn queue_flush(&self) {
         if self
             .outgoing_packet_queue_send
             .send(OutgoingPacket::Flush)
@@ -1055,6 +1061,7 @@ impl JavaClient {
         ) {
             return false;
         }
+        self.tick_hold.hurry();
 
         let written = wait_for_write(reentrant, completion_rx).await;
         if written.is_err() && !self.close_token.is_cancelled() {
@@ -1136,14 +1143,14 @@ impl JavaClient {
             return;
         };
         let id = self.id;
-        let suspend_flushing = self.suspend_flushing.clone();
+        let tick_hold = self.tick_hold.clone();
         let in_transform = self.writer_in_transform.clone();
         self.spawn_task(async move {
             run_outgoing_packet_writer(
                 packet_receiver,
                 writer,
                 close_token,
-                suspend_flushing,
+                tick_hold,
                 pending_bytes,
                 id,
                 in_transform,

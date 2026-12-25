@@ -1,9 +1,12 @@
 //! Lo que se ve: la lista de servidores, la cabecera del elegido y cada una de sus páginas.
+pub mod archivos;
+pub mod arranque;
 pub mod automatico;
 pub mod conexion;
 pub mod configuracion;
 pub mod consola;
 pub mod jugadores;
+pub mod motor;
 pub mod mundo;
 pub mod nuevo;
 pub mod plugins;
@@ -91,7 +94,11 @@ impl Panel {
                             .child(texto(14.5, FontWeight::SEMIBOLD, c(TINTA)).truncate().child(s.nombre().to_string()))
                             .child(texto(12.5, FontWeight::NORMAL, c(SUAVE)).truncate().child(detalle)),
                     )
-                    .on_click(cx.listener(move |yo, _: &ClickEvent, _, cx| yo.elegir(Some(id.clone()), cx))),
+                    .on_click(cx.listener(move |yo, _: &ClickEvent, _, cx| {
+                        if yo.sin_nada_a_medias(cx) {
+                            yo.elegir(Some(id.clone()), cx);
+                        }
+                    })),
             );
         }
         div()
@@ -114,10 +121,13 @@ impl Panel {
                     .pr(px(14.))
                     .py(px(10.))
                     .child(texto(13., FontWeight::SEMIBOLD, c(SUAVE)).child("Tus servidores"))
-                    .child(
-                        solo_icono("mas", "nuevo-arriba", "Nuevo servidor")
-                            .on_click(cx.listener(|yo, _: &ClickEvent, _, cx| yo.preguntar_nuevo(cx))),
-                    ),
+                    .child(solo_icono("mas", "nuevo-arriba", "Nuevo servidor").on_click(cx.listener(
+                        |yo, _: &ClickEvent, _, cx| {
+                            if yo.sin_nada_a_medias(cx) {
+                                yo.preguntar_nuevo(cx);
+                            }
+                        },
+                    ))),
             )
             .child(lista)
             .child(self.este_pc(cx))
@@ -153,6 +163,15 @@ impl Panel {
                 .child(if version.is_empty() { "Motor listo".to_string() } else { format!("Motor {version}") })
                 .into_any_element(),
         };
+        let sobre_el_motor = texto(12.5, FontWeight::MEDIUM, c(LILA))
+            .id("sobre-el-motor")
+            .cursor_pointer()
+            .hover(|s| s.text_color(c(TINTA)))
+            .child("Majestic Core frente a los demás")
+            .on_click(cx.listener(|yo, _: &ClickEvent, _, cx| {
+                yo.pregunta = Some(crate::panel::Pregunta::Motor);
+                cx.notify();
+            }));
         div()
             .flex()
             .flex_none()
@@ -169,6 +188,7 @@ impl Panel {
                 tamano(e.memoria)
             )))
             .child(motor)
+            .child(sobre_el_motor)
     }
 
     pub(crate) fn bienvenida(&mut self, cx: &mut Context<Self>) -> Div {
@@ -267,7 +287,7 @@ impl Panel {
                 );
             }
         }
-        let mut pestanas = div().flex().flex_wrap().gap_x(px(26.));
+        let mut pestanas = div().flex().flex_wrap().gap_x(px(20.));
         for (pagina, nombre) in Pagina::TODAS {
             let on = pagina == self.pagina;
             pestanas = pestanas.child(
@@ -356,6 +376,25 @@ impl Panel {
             .child(pestanas)
     }
 
+    /// Debajo de las pestañas: que hay plugins esperando una respuesta.
+    pub(crate) fn aviso_sin_decidir(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let n = self.sin_decidir().count();
+        if n == 0 || self.pagina == Pagina::Plugins {
+            return None;
+        }
+        let dice = if n == 1 {
+            "Un plugin no cargará hasta que decidas qué se le permite.".to_string()
+        } else {
+            format!("{n} plugins no cargarán hasta que decidas qué se les permite.")
+        };
+        let decidir = boton("decidir-plugins", Tono::Secundario, Tam::Chico).child("Decidir").on_click(cx.listener(
+            |yo, _: &ClickEvent, _, cx| {
+                yo.decidir_siguiente(false, cx);
+            },
+        ));
+        Some(div().flex_none().px(px(32.)).pt(px(16.)).child(aviso("escudo", AMBAR, dice).py(px(8.)).child(decidir)))
+    }
+
     /// La dirección que sirve a más gente: la de internet si el router la ha abierto y, si no, la de casa.
     pub(crate) fn direccion_para_amigos(&self) -> Option<SharedString> {
         let puerto = self.config()?.direccion_java()?.port();
@@ -375,15 +414,17 @@ impl Panel {
                 .into_any_element();
         }
         let dentro: AnyElement = match self.pagina {
-            // La consola y la configuración llevan su propio desplazamiento.
+            // La consola, los archivos y la configuración llevan su propio desplazamiento.
             Pagina::Consola => return self.pagina_consola(window, cx).into_any_element(),
+            Pagina::Archivos => return self.pagina_archivos(window, cx).into_any_element(),
             Pagina::Configuracion => return self.pagina_configuracion(window, cx).into_any_element(),
             Pagina::Resumen => self.pagina_resumen(cx).into_any_element(),
             Pagina::Jugadores => self.pagina_jugadores(window, cx).into_any_element(),
             Pagina::Rendimiento => self.pagina_rendimiento(window, cx).into_any_element(),
             Pagina::Mundo => self.pagina_mundo(window, cx).into_any_element(),
-            Pagina::Plugins => self.pagina_plugins(cx).into_any_element(),
+            Pagina::Plugins => self.pagina_plugins(window, cx).into_any_element(),
             Pagina::Red => self.pagina_red(cx).into_any_element(),
+            Pagina::Arranque => self.pagina_arranque(window, cx).into_any_element(),
             Pagina::Automatico => self.pagina_automatico(window, cx).into_any_element(),
         };
         div()

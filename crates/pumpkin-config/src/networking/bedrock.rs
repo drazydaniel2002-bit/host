@@ -168,13 +168,14 @@ impl Default for BedrockConfig {
         let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         Self {
-            enabled: true,
+            // An extra that is switched on: closed, it opens no port and starts nothing.
+            enabled: false,
             online_mode: true,
             max_players: 1000,
             view_distance,
             simulation_distance,
             compression: CompressionConfig::default(),
-            motd: "A blazingly fast Pumpkin server!".to_string(),
+            motd: "A Majestic Core server".to_string(),
             username_prefix: String::new(),
             replace_username_spaces: true,
             authentication: BedrockAuthenticationConfig::default(),

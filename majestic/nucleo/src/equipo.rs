@@ -108,7 +108,8 @@ pub fn reparto(r: &Rendimiento, equipo: &Equipo) -> Reparto {
     };
     let del_modo = match r.modo {
         Modo::Dedicado => todos,
-        Modo::Compartido => todos.div_ceil(2).max(2),
+        // La mitad, y en un PC grande todo menos los ocho que de sobra le bastan al juego.
+        Modo::Compartido => todos.div_ceil(2).max(todos.saturating_sub(8)).max(2),
         Modo::Ligero => 2,
     };
     let hilos = if r.hilos == 0 { del_modo } else { r.hilos }.clamp(1, techo);
@@ -143,11 +144,15 @@ pub struct Distancias {
     pub simulacion: u8,
 }
 
+/// Cuánto PC es: sus núcleos, y dos más con 16 GB y otros dos con 32.
+fn puntos(equipo: &Equipo) -> u16 {
+    let gib = equipo.memoria / (1 << 30);
+    equipo.nucleos.min(16) + u16::from(gib >= 15) * 2 + u16::from(gib >= 30) * 2
+}
+
 /// Un punto de partida prudente: por núcleos y memoria, y menos si el PC se comparte con el juego.
 pub fn distancias(modo: Modo, equipo: &Equipo) -> Distancias {
-    let gib = equipo.memoria / (1 << 30);
-    let puntos = equipo.nucleos.min(16) + u16::from(gib >= 15) * 2 + u16::from(gib >= 30) * 2;
-    let (vista, simulacion) = match puntos {
+    let (vista, simulacion) = match puntos(equipo) {
         0..=3 => (8, 5),
         4..=7 => (10, 6),
         8..=11 => (12, 8),
@@ -159,6 +164,86 @@ pub fn distancias(modo: Modo, equipo: &Equipo) -> Distancias {
         Modo::Compartido => Distancias { vista: vista.min(12), simulacion: simulacion.min(8) },
         Modo::Ligero => Distancias { vista: 6, simulacion: 4 },
     }
+}
+
+/// Lo que mejor le va a un PC, y por qué.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recomendacion {
+    pub modo: Modo,
+    pub reparto: Reparto,
+    pub distancias: Distancias,
+    pub jugadores: u32,
+    /// Nivel de compresión de lo que sale a la red.
+    pub compresion: u8,
+    /// Una frase por cada cosa que ha contado.
+    pub razones: Vec<String>,
+}
+
+/// Mira el PC y dice cómo pondría el servidor. `juegas`: Minecraft corre en este mismo PC.
+pub fn recomendar(equipo: &Equipo, juegas: bool) -> Recomendacion {
+    const GIB: f64 = (1u64 << 30) as f64;
+    let (memoria, libre) = (equipo.memoria as f64 / GIB, equipo.memoria_libre as f64 / GIB);
+    // Windows se queda un trozo de la memoria que lleva el PC: uno de 8 GB dice 7,8.
+    let flojo = equipo.hilos <= 4 || memoria < 7.0;
+    let modo = match (juegas, flojo) {
+        (false, _) => Modo::Dedicado,
+        (true, false) => Modo::Compartido,
+        (true, true) => Modo::Ligero,
+    };
+    let reparto = reparto(&Rendimiento { modo, ..Rendimiento::default() }, equipo);
+    let mut distancias = distancias(modo, equipo);
+    let jugadores = match (modo, puntos(equipo)) {
+        (Modo::Ligero, _) | (_, 0..=3) => 5,
+        (_, 4..=7) => 10,
+        (_, 8..=13) => 20,
+        _ => 40,
+    };
+    let mut razones = vec![match modo {
+        Modo::Dedicado => format!(
+            "{} núcleos y {} hilos solo para el servidor: los usa todos, {} de ellos para crear terreno.",
+            equipo.nucleos, equipo.hilos, reparto.hilos_terreno
+        ),
+        Modo::Compartido => format!(
+            "De tus {} hilos, {} para el servidor y {} para Minecraft: así los chunks salen rápido y el juego no \
+             pierde fotogramas.",
+            equipo.hilos,
+            reparto.hilos,
+            equipo.hilos - reparto.hilos
+        ),
+        Modo::Ligero => format!(
+            "Con {} hilos y {memoria:.0} GB el juego necesita casi todo: el servidor se queda con {}.",
+            equipo.hilos, reparto.hilos
+        ),
+    }];
+    if memoria >= 7.0 {
+        razones.push(format!(
+            "{memoria:.0} GB de memoria: no hay que apartar nada, el motor coge solo la que usa. A un servidor de Java \
+             se le suelen apartar 4 GB o más desde el principio."
+        ));
+    }
+    if juegas && libre < 3.0 {
+        distancias.vista = distancias.vista.min(8);
+        distancias.simulacion = distancias.simulacion.min(6);
+        razones.push(format!("Ahora mismo te quedan {libre:.1} GB libres: cierra lo que no uses antes de jugar."));
+    }
+    razones.push(format!(
+        "Se ve a {} chunks y el mundo se mueve a {}: lo segundo es lo que más procesador gasta, y a {1} vas holgado.",
+        distancias.vista, distancias.simulacion
+    ));
+    razones.push(
+        if reparto.avx2 {
+            "Tu procesador tiene AVX2: usa el motor compilado para él, el más rápido."
+        } else {
+            "Tu procesador no tiene AVX2: usa el motor compatible, que va igual en cualquier PC."
+        }
+        .into(),
+    );
+    if equipo.disco_solido == Some(false) {
+        razones.push(
+            "Tu disco es de los que giran: la primera vez que se entra en una zona ya creada tardará algo más.".into(),
+        );
+    }
+    Recomendacion { modo, reparto, distancias, jugadores, compresion: if flojo { 2 } else { 4 }, razones }
 }
 
 #[cfg(test)]
@@ -229,6 +314,33 @@ mod tests {
                 antes = d;
             }
         }
+    }
+
+    #[test]
+    fn se_recomienda_segun_el_pc_y_lo_que_hace() {
+        // El PC para el que se hizo: un Ryzen 7 con 16 GB (Windows ve 15,9) que juega a la vez.
+        let mut ryzen = pc(8, 16, 16);
+        ryzen.memoria -= 100 << 20;
+        let r = recomendar(&ryzen, true);
+        assert_eq!((r.modo, r.reparto.hilos, r.reparto.hilos_terreno), (Modo::Compartido, 8, 4));
+        assert_eq!((r.distancias, r.jugadores), (Distancias { vista: 12, simulacion: 8 }, 20));
+        let r = recomendar(&ryzen, false);
+        assert_eq!((r.modo, r.reparto.hilos, r.reparto.prioridad), (Modo::Dedicado, 16, Prioridad::Alta));
+
+        for (nucleos, hilos, gib) in [(1, 1, 2), (2, 4, 8), (4, 8, 8), (6, 12, 32), (16, 32, 64), (32, 64, 128)] {
+            for juegas in [true, false] {
+                let r = recomendar(&pc(nucleos, hilos, gib), juegas);
+                assert!(r.reparto.hilos >= 1 && r.reparto.hilos <= hilos);
+                assert!(!juegas || hilos < 4 || r.reparto.hilos < hilos, "deja algo al juego: {r:?}");
+                assert!(!r.razones.is_empty() && r.jugadores >= 5);
+            }
+        }
+        // Un PC flojo no se carga aunque se juegue en él.
+        assert_eq!(recomendar(&pc(2, 4, 8), true).modo, Modo::Ligero);
+        // Sin memoria libre se ve menos, pero no se deja de jugar.
+        let mut lleno = pc(8, 16, 16);
+        lleno.memoria_libre = 1 << 30;
+        assert!(recomendar(&lleno, true).distancias.vista < 12);
     }
 
     #[test]

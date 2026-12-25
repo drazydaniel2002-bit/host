@@ -27,7 +27,7 @@ use pumpkin_protocol::{
         },
         network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
-        packet_encoder::BedrockBatchEncoder,
+        packet_encoder::{BedrockBatch, BedrockBatchEncoder},
         server::{
             actor_event::SActorEvent, animate::SAnimate, block_actor_data::SBlockActorData,
             block_pick_request::SBlockPickRequest,
@@ -57,10 +57,7 @@ use pumpkin_protocol::{
     serial::{PacketRead, PacketReadSlice, PacketWrite},
 };
 use tokio::{
-    sync::mpsc::{
-        Receiver, Sender, UnboundedReceiver, UnboundedSender,
-        error::{TryRecvError, TrySendError},
-    },
+    sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, error::TrySendError},
     sync::{Mutex, RwLock, oneshot},
     task::JoinHandle,
 };
@@ -80,6 +77,7 @@ use crate::{
         PacketRateLimiter,
         chunk_sender::{ChunkSendOutcome, DeliveryFailure},
         decrement_pending_bytes,
+        tick_hold::TickHold,
     },
     plugin::{
         api::events::world::chunk_send::ChunkSend,
@@ -249,6 +247,8 @@ pub struct BedrockClient {
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
+    /// What the tick queues waits for its end and leaves in one batch.
+    tick_hold: TickHold,
     last_seen: Arc<AtomicCell<std::time::Instant>>,
     incoming_game_packet_send: Sender<RawPacket>,
     incoming_game_packet_recv: Mutex<Option<Receiver<RawPacket>>>,
@@ -311,6 +311,7 @@ impl BedrockClient {
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
+            tick_hold: TickHold::default(),
             last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
             incoming_game_packet_send: incoming_send,
             incoming_game_packet_recv: Mutex::new(Some(incoming_recv)),
@@ -377,6 +378,7 @@ impl BedrockClient {
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
+            tick_hold: TickHold::default(),
             last_seen: self.last_seen.clone(),
             incoming_game_packet_send: incoming_send,
             incoming_game_packet_recv: Mutex::new(Some(incoming_recv)),
@@ -393,8 +395,17 @@ impl BedrockClient {
         }
     }
 
+    pub fn suspend_sending(&self) {
+        self.tick_hold.hold();
+    }
+
+    pub fn resume_sending(&self) {
+        self.tick_hold.release();
+    }
+
     pub fn start_outgoing_packet_task(self: &Arc<Self>) {
-        const MAX_BATCH_SIZE: usize = 64;
+        /// Bytes before compressing. Far below what fits in a frame, and enough for a few chunks.
+        const MAX_BATCH_BYTES: usize = 128 * 1024;
 
         let client = self.clone();
         self.spawn_task(async move {
@@ -403,6 +414,8 @@ impl BedrockClient {
                 return;
             };
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+            let mut batch = BedrockBatch::default();
+            let mut wire_buf = Vec::new();
 
             loop {
                 let recv_result = tokio::select! {
@@ -423,18 +436,9 @@ impl BedrockClient {
                     break;
                 };
 
-                let mut packet_batch = Vec::with_capacity(MAX_BATCH_SIZE);
-                packet_batch.push(packet);
-
-                while packet_batch.len() < MAX_BATCH_SIZE {
-                    match packet_receiver.try_recv() {
-                        Ok(packet) => packet_batch.push(packet),
-                        Err(TryRecvError::Disconnected | TryRecvError::Empty) => break,
-                    }
-                }
-
-                let mut wire_buf = Vec::new();
-                for packet in packet_batch {
+                // Everything already waiting leaves together.
+                let (mut reserved_bytes, mut completion, mut next) = (0, None, Some(packet));
+                while let Some(packet) = next {
                     let packet_len = packet.data.len();
                     let (data, extras) = client.prepare_queued_packet(&packet).await;
                     for data in data.into_iter().chain(extras) {
@@ -442,22 +446,30 @@ impl BedrockClient {
                         if extra_bytes != 0 && client.reserve_bytes(extra_bytes).is_none() {
                             break;
                         }
-                        let written = client
-                            .write_outgoing_packet(&packet, &data, &mut wire_buf)
-                            .await;
-                        if extra_bytes != 0 {
-                            decrement_pending_bytes(&client.pending_bytes, extra_bytes);
-                        }
-                        if !written {
-                            decrement_pending_bytes(&client.pending_bytes, packet_len);
-                            client.close().await;
-                            return;
-                        }
+                        client.append_outgoing_packet(&packet, &data, &mut batch);
+                        reserved_bytes += extra_bytes;
                     }
-                    decrement_pending_bytes(&client.pending_bytes, packet_len);
-                    if let Some(completion) = packet.completion {
-                        let _ = completion.send(());
+                    reserved_bytes += packet_len;
+                    completion = packet.completion;
+                    // Whoever waits for its packet may change how the next ones are encoded.
+                    if completion.is_some() || batch.len() >= MAX_BATCH_BYTES {
+                        break;
                     }
+                    next = packet_receiver.try_recv().ok();
+                    if next.is_none() && client.tick_hold.is_held() {
+                        client.tick_hold.wait().await;
+                        next = packet_receiver.try_recv().ok();
+                    }
+                }
+
+                let written = client.write_batch(&mut batch, &mut wire_buf).await;
+                decrement_pending_bytes(&client.pending_bytes, reserved_bytes);
+                if !written {
+                    client.close().await;
+                    return;
+                }
+                if let Some(completion) = completion {
+                    let _ = completion.send(());
                 }
             }
         });
@@ -482,42 +494,46 @@ impl BedrockClient {
         Self::finish_play_sent_event(data, &event, current_version)
     }
 
-    async fn write_outgoing_packet(
+    fn append_outgoing_packet(
         &self,
         packet: &OutgoingPacket,
         data: &Bytes,
-        wire_buf: &mut Vec<u8>,
-    ) -> bool {
+        batch: &mut BedrockBatch,
+    ) {
         let Some((packet_id, payload)) = split_raw_packet(data) else {
             warn!(
                 "Dropping malformed outgoing Bedrock packet for {}",
                 self.address
             );
-            return true;
+            return;
         };
         if self.should_skip_stale_sub_client_packet(packet, packet_id) {
-            return true;
+            return;
         }
-
-        wire_buf.clear();
-        let encode_res = self.network_writer.read().await.write_game_packet(
+        if let Err(error) = batch.push(
             packet_id,
             SubClient::Main,
             packet.target_sub_client,
             &payload,
-            &mut *wire_buf,
-        );
-        if let Err(error) = encode_res {
+        ) {
             error!(
                 "Failed to encode Bedrock packet {packet_id} for {}: {error}",
                 self.address
             );
+        }
+    }
+
+    /// Returns false if the connection no longer takes data.
+    async fn write_batch(&self, batch: &mut BedrockBatch, wire_buf: &mut Vec<u8>) -> bool {
+        if batch.is_empty() {
             return true;
         }
-        let Some(data) = wire_buf.strip_prefix(&[BEDROCK_GAME_PACKET]) else {
+        wire_buf.clear();
+        if let Err(error) = batch.finish(&*self.network_writer.read().await, wire_buf) {
+            error!("Failed to encode a batch for {}: {error}", self.address);
             return true;
-        };
-        if let Err(error) = self.session.send(Bytes::copy_from_slice(data)).await {
+        }
+        if let Err(error) = self.session.send(wire_buf).await {
             warn!(
                 "Failed to send NetherNet packet to {}: {error}",
                 self.address
@@ -570,11 +586,18 @@ impl BedrockClient {
     }
 
     pub async fn set_compression(&self, compression: CompressionInfo) {
+        self.set_incoming_compression(&compression).await;
+        self.set_outgoing_compression(&compression).await;
+    }
+
+    pub(super) async fn set_incoming_compression(&self, compression: &CompressionInfo) {
         self.network_reader
             .lock()
             .await
             .set_compression(compression.threshold as usize);
+    }
 
+    pub(super) async fn set_outgoing_compression(&self, compression: &CompressionInfo) {
         self.network_writer
             .write()
             .await
@@ -1242,9 +1265,11 @@ impl BedrockClient {
         if self.queue_outgoing(
             OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx),
             last_len,
-        ) && !self.is_in_writer_callback()
-        {
-            let _ = rx.await;
+        ) {
+            self.tick_hold.hurry();
+            if !self.is_in_writer_callback() {
+                let _ = rx.await;
+            }
         }
     }
 

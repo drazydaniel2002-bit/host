@@ -503,14 +503,8 @@ impl Server {
             });
         }
 
-        if server.advanced_config.networking.bedrock.online_mode
-            && server
-                .advanced_config
-                .networking
-                .bedrock
-                .authentication
-                .enabled
-        {
+        let bedrock = &server.advanced_config.networking.bedrock;
+        if bedrock.enabled && bedrock.online_mode && bedrock.authentication.enabled {
             let server_clone = server.clone();
             server.spawn_task(async move {
                 let auth = server_clone
@@ -1987,10 +1981,12 @@ impl Server {
     fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
         let mut suspended = Vec::new();
         self.for_each_player(|player| {
-            if let Some(java) = player.client.java() {
-                java.suspend_flushing();
-                suspended.push(player.clone());
+            match player.client.as_ref() {
+                ClientPlatform::Java(java) => java.suspend_flushing(),
+                ClientPlatform::Bedrock(bedrock) => bedrock.suspend_sending(),
+                ClientPlatform::SimulatedPlayer(_) => return,
             }
+            suspended.push(player.clone());
         });
         suspended
     }
@@ -2000,8 +1996,10 @@ impl Server {
     /// off-tick respawn or world change can leave a player in no world's list at tick end.
     fn resume_player_flushes(suspended: &[Arc<Player>]) {
         for player in suspended {
-            if let Some(java) = player.client.java() {
-                java.resume_flushing();
+            match player.client.as_ref() {
+                ClientPlatform::Java(java) => java.resume_flushing(),
+                ClientPlatform::Bedrock(bedrock) => bedrock.resume_sending(),
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
     }
@@ -2069,9 +2067,15 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds.load();
-        worlds.par_iter().for_each(|world| {
-            world.tick(self);
-        });
+        let busy = |world: &&Arc<World>| !world.players.load().is_empty();
+        if worlds.iter().filter(busy).nth(1).is_some() {
+            worlds.par_iter().for_each(|world| world.tick(self));
+        } else {
+            // The others take microseconds, less than waking up a thread for each.
+            for world in worlds.iter() {
+                world.tick(self);
+            }
+        }
 
         // Global tasks
         self.player_data_storage.tick(self);

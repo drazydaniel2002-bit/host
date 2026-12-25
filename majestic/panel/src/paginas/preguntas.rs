@@ -5,7 +5,7 @@ use crate::{
     piezas::*,
 };
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Stateful, Window, div, prelude::*, px};
-use majestic_host_nucleo::{cliente, copias, protocolo::Orden, servidores};
+use majestic_host_nucleo::{archivos, cliente, copias, plugins, protocolo::Orden, servidores};
 use std::time::Duration;
 
 impl Panel {
@@ -59,6 +59,35 @@ impl Panel {
                 let dice = format!("Se borra {} de este servidor. Sus datos (plugins/data) se quedan.", p.nombre);
                 (500., self.seguro("Quitar el plugin", dice, None, "Quitar", cx))
             }
+            Pregunta::Permisos(d) => (620., self.dibujar_permisos(&d.clone(), cx)),
+            Pregunta::BorrarArchivo { ruta, carpeta } => {
+                let que = if *carpeta { "la carpeta y todo lo que tiene dentro" } else { "el archivo" };
+                let mut dice = format!("Se borra {que}: {ruta}. No se puede deshacer.");
+                if self.servidor().is_some_and(|s| archivos::delicado(&s.carpeta, ruta)) {
+                    dice.push_str(" Es parte del mundo o de la configuración del servidor.");
+                    if self.estado().vivo() {
+                        dice.push_str(" Y está encendido: apágalo antes, o se puede estropear.");
+                    }
+                }
+                (500., self.seguro("Borrar", dice, None, "Borrar", cx))
+            }
+            Pregunta::PisarArchivo => {
+                let dice = "Otro programa (o el propio servidor) lo ha cambiado desde que lo abriste. Si guardas, se \
+                            pierde lo que puso.";
+                (500., self.seguro("El archivo ha cambiado", dice.into(), None, "Guardar lo mío", cx))
+            }
+            Pregunta::DejarArchivo => {
+                let dice = "Lo que has escrito y no has guardado se pierde.";
+                (500., self.seguro("Cerrar sin guardar", dice.into(), None, "Cerrar sin guardar", cx))
+            }
+            Pregunta::Formato(formato) => {
+                let dice = format!(
+                    "Se hace una copia de «{nombre}» y luego se reescribe su mundo en formato {formato}. Con un mundo \
+                     grande tarda unos minutos."
+                );
+                (500., self.seguro("Cambiar el formato del mundo", dice, None, "Copiar y cambiar", cx))
+            }
+            Pregunta::Motor => (820., self.dibujar_motor(cx)),
         };
         Some(
             div()
@@ -144,7 +173,19 @@ impl Panel {
         cx.notify();
         let Some((id, carpeta)) = self.servidor().map(|s| (s.id.clone(), s.carpeta.clone())) else { return };
         match pregunta {
-            Pregunta::Nuevo(_) => {}
+            Pregunta::Nuevo(_) | Pregunta::Permisos(_) | Pregunta::Motor => {}
+            Pregunta::BorrarArchivo { ruta, .. } => {
+                if let Err(e) = archivos::borrar(&carpeta, &ruta) {
+                    self.error(format!("No se ha podido borrar: {e}"), cx);
+                }
+                self.leer_carpeta(cx);
+            }
+            Pregunta::PisarArchivo => self.guardar_archivo(true, cx),
+            Pregunta::DejarArchivo => {
+                self.archivos.abierto = None;
+                self.leer_carpeta(cx);
+            }
+            Pregunta::Formato(formato) => self.cambiar_formato(formato, cx),
             Pregunta::Forzar => {
                 self.mandar(Orden::Forzar);
             }
@@ -155,6 +196,7 @@ impl Panel {
                 self.refrescar(cx);
             }
             Pregunta::QuitarPlugin(p) => {
+                let _ = plugins::olvidar(&carpeta, &p);
                 if let Err(e) = std::fs::remove_file(&p.ruta) {
                     let e = if self.estado().vivo() { "apaga antes el servidor".into() } else { e.to_string() };
                     self.error(format!("No se ha podido quitar {}: {e}", p.nombre), cx);
@@ -198,6 +240,6 @@ impl Panel {
 }
 
 /// Espera a que el guardián guarde, apague y se cierre.
-fn sin_guardian(id: &str) -> Result<(), String> {
+pub fn sin_guardian(id: &str) -> Result<(), String> {
     cliente::esperar_sin_guardian(id, Duration::from_secs(120)).map_err(|e| format!("{e}. Prueba otra vez."))
 }

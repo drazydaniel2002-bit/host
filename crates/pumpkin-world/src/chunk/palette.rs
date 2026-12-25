@@ -1,4 +1,4 @@
-use std::{collections::HashMap, hash::Hash};
+use std::hash::Hash;
 
 use pumpkin_data::{
     BlockState, BlockStateId,
@@ -17,6 +17,48 @@ fn bedrock_palette_bits(palette_len: usize) -> u8 {
         7..=8 => 8,
         _ => 16,
     }
+}
+
+/// Packs one palette index per block, already in Bedrock's order, into 32-bit words that never
+/// split an entry. `bits` is one of the widths `bedrock_palette_bits` gives.
+fn pack_be_indices<T: Copy + Into<u32>>(indices: &[T; 4096], bits: u8) -> Box<[u32]> {
+    fn pack<T: Copy + Into<u32>, const BITS: usize>(indices: &[T; 4096]) -> Box<[u32]> {
+        indices
+            .chunks(32 / BITS)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .fold(0, |word, (i, &index)| word | index.into() << (i * BITS))
+            })
+            .collect()
+    }
+    match bits {
+        1 => pack::<T, 1>(indices),
+        2 => pack::<T, 2>(indices),
+        3 => pack::<T, 3>(indices),
+        4 => pack::<T, 4>(indices),
+        5 => pack::<T, 5>(indices),
+        6 => pack::<T, 6>(indices),
+        8 => pack::<T, 8>(indices),
+        _ => pack::<T, 16>(indices),
+    }
+}
+
+/// Reorders a section from Java's order (y, z, x) to Bedrock's (x, z, y).
+fn in_be_order<V: Copy, T: Copy + Default>(
+    cube: &AbstractCube<V, 16>,
+    mut convert: impl FnMut(V) -> T,
+) -> [T; 4096] {
+    let mut ordered = [T::default(); 4096];
+    for (y, plane) in cube.iter().enumerate() {
+        for (z, row) in plane.iter().enumerate() {
+            for (x, &value) in row.iter().enumerate() {
+                ordered[x << 8 | z << 4 | y] = convert(value);
+            }
+        }
+    }
+    ordered
 }
 
 /// 3d array indexed by y,z,x
@@ -65,6 +107,14 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
             PaletteStorage::Dense(cube) => cube[y][z][x],
             PaletteStorage::Indexed(indices) => self.palette[indices[y][z][x] as usize],
         }
+    }
+
+    fn palette_indices(&self) -> FxHashMap<V, u16> {
+        self.palette
+            .iter()
+            .enumerate()
+            .map(|(index, &value)| (value, index as u16))
+            .collect()
     }
 
     /// Returns the Original
@@ -689,44 +739,17 @@ impl BiomePalette {
             Self::Heterogeneous(data) => {
                 let bits_per_entry = bedrock_palette_bits(data.palette.len());
 
-                let key_to_index_map: HashMap<_, usize> = data
-                    .palette
-                    .iter()
-                    .enumerate()
-                    .map(|(index, key)| (*key, index))
-                    .collect();
-
-                let biomes_per_word = 32 / bits_per_entry;
-                let volume: usize = 4096;
-                let expected_word_count = volume.div_ceil(biomes_per_word as usize);
-                let mut packed_data = Vec::with_capacity(expected_word_count);
-
-                let mut current_word: u32 = 0;
-                let mut current_index_in_word = 0;
-
-                for x in 0..16 {
-                    for y in 0..16 {
-                        for z in 0..16 {
-                            let key = self.get(x / 4, z / 4, y / 4);
-                            let key_index = key_to_index_map.get(&key).unwrap_or(&0);
-                            debug_assert!((1 << bits_per_entry) > *key_index);
-
-                            current_word |= (*key_index as u32)
-                                << (bits_per_entry as u32 * current_index_in_word);
-                            current_index_in_word += 1;
-
-                            if current_index_in_word == biomes_per_word as u32 {
-                                packed_data.push(current_word);
-                                current_word = 0;
-                                current_index_in_word = 0;
-                            }
-                        }
-                    }
+                let mut index_of = [0u8; 256];
+                for (index, &id) in data.palette.iter().enumerate() {
+                    index_of[id as usize] = index as u8;
                 }
-
-                // Push any remaining bits if the volume isn't a multiple of biomes_per_word
-                if current_index_in_word > 0 {
-                    packed_data.push(current_word);
+                // Bedrock has a biome per block, Java one for every 4x4x4 of them.
+                let mut indices = [0u8; 4096];
+                for (column, out) in indices.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let (x, z) = (column >> 4, column & 15);
+                    for (y, out) in out.iter_mut().enumerate() {
+                        *out = index_of[data.get(x / 4, y / 4, z / 4) as usize];
+                    }
                 }
 
                 BeNetworkSerialization {
@@ -741,7 +764,7 @@ impl BiomePalette {
                             .collect::<Vec<_>>()
                             .into_boxed_slice(),
                     ),
-                    packed_data: packed_data.into_boxed_slice(),
+                    packed_data: pack_be_indices(&indices, bits_per_entry),
                 }
             }
         }
@@ -801,26 +824,14 @@ impl BlockPalette {
                     return None;
                 }
 
-                let key_to_index = data
-                    .palette
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &id)| (id, index))
-                    .collect::<HashMap<_, _>>();
-                let mut packed_data = vec![0u32; Self::VOLUME / u32::BITS as usize];
-                let mut output_index = 0;
-                for x in 0..Self::SIZE {
-                    for y in 0..Self::SIZE {
-                        for z in 0..Self::SIZE {
-                            let palette_index = key_to_index[&data.get(x, z, y)];
-                            if water_states[palette_index] {
-                                packed_data[output_index / u32::BITS as usize] |=
-                                    1 << (output_index % u32::BITS as usize);
-                            }
-                            output_index += 1;
-                        }
+                let has_water = match &data.storage {
+                    PaletteStorage::Indexed(indices) => {
+                        in_be_order(indices, |index| u8::from(water_states[index as usize]))
                     }
-                }
+                    PaletteStorage::Dense(cube) => {
+                        in_be_order(cube, |id| u8::from(bedrock_water_state(id) != air))
+                    }
+                };
 
                 Some(BeNetworkSerialization {
                     bits_per_entry: 1,
@@ -828,7 +839,7 @@ impl BlockPalette {
                         BlockState::to_be_network_id(air),
                         BlockState::to_be_network_id(water),
                     ])),
-                    packed_data: packed_data.into_boxed_slice(),
+                    packed_data: pack_be_indices(&has_water, 1),
                 })
             }
         }
@@ -898,46 +909,18 @@ impl BlockPalette {
             Self::Heterogeneous(data) => {
                 let bits_per_entry = bedrock_palette_bits(data.palette.len());
 
-                let key_to_index_map: HashMap<_, usize> = data
-                    .palette
-                    .iter()
-                    .enumerate()
-                    .map(|(index, key)| (*key, index))
-                    .collect();
-
-                let blocks_per_word = 32 / bits_per_entry;
-                let expected_word_count = Self::VOLUME.div_ceil(blocks_per_word as usize);
-                let mut packed_data = Vec::with_capacity(expected_word_count);
-
-                let mut current_word: u32 = 0;
-                let mut current_index_in_word = 0;
-
-                for x in 0..16 {
-                    for y in 0..16 {
-                        for z in 0..16 {
-                            // Java has it in y, z, x order, so we need to convert it back to x, y, z
-                            // Please test your code on bedrock before merging
-                            let key = data.get(x, z, y);
-                            let key_index = key_to_index_map.get(&key).unwrap_or(&0);
-                            debug_assert!((1 << bits_per_entry) > *key_index);
-
-                            current_word |= (*key_index as u32)
-                                << (bits_per_entry as u32 * current_index_in_word);
-                            current_index_in_word += 1;
-
-                            if current_index_in_word == blocks_per_word as u32 {
-                                packed_data.push(current_word);
-                                current_word = 0;
-                                current_index_in_word = 0;
-                            }
-                        }
+                let packed_data = match &data.storage {
+                    PaletteStorage::Indexed(indices) => {
+                        pack_be_indices(&in_be_order(indices, |index| index), bits_per_entry)
                     }
-                }
-
-                // Push any remaining bits if the volume isn't a multiple of blocks_per_word
-                if current_index_in_word > 0 {
-                    packed_data.push(current_word);
-                }
+                    PaletteStorage::Dense(cube) => {
+                        let index_of = data.palette_indices();
+                        pack_be_indices(
+                            &in_be_order(cube, |id| index_of.get(&id).copied().unwrap_or(0)),
+                            bits_per_entry,
+                        )
+                    }
+                };
 
                 BeNetworkSerialization {
                     bits_per_entry,
@@ -947,7 +930,7 @@ impl BlockPalette {
                             .map(|&id| BlockState::to_be_network_id(id))
                             .collect(),
                     ),
-                    packed_data: packed_data.into_boxed_slice(),
+                    packed_data,
                 }
             }
         }
@@ -1660,7 +1643,7 @@ mod tests {
     use super::{
         BiomePalette, BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette,
     };
-    use pumpkin_data::{Block, BlockStateId};
+    use pumpkin_data::{Block, BlockState, BlockStateId};
 
     #[test]
     fn matching_visits_distinct_values_after_mutations() {
@@ -1815,6 +1798,55 @@ mod tests {
         assert_eq!(network.bits_per_entry, 8);
         assert_eq!(network.packed_data.len(), 1024);
         assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 65));
+    }
+
+    /// Reads a Bedrock storage back, block by block, as a client does.
+    fn be_values<V: Copy>(network: &super::BeNetworkSerialization<V>) -> Vec<V> {
+        let palette = match &network.palette {
+            NetworkPalette::Single(value) => return vec![*value; 4096],
+            NetworkPalette::Indirect(palette) => palette,
+            NetworkPalette::Direct => panic!("Bedrock always sends a palette"),
+        };
+        let bits = usize::from(network.bits_per_entry);
+        let per_word = 32 / bits;
+        (0..4096)
+            .map(|i| {
+                let word = network.packed_data[i / per_word];
+                palette[(word >> (i % per_word * bits)) as usize & ((1 << bits) - 1)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bedrock_sections_have_every_block_in_its_place() {
+        // One palette per width, up to more states than fit in a byte.
+        for states in [2, 3, 5, 9, 17, 33, 65, 200, 700] {
+            let palette = BlockPalette::from_fn(|x, y, z| {
+                BlockStateId::new_or_air(((x * 31 + y * 257 + z * 7) % states) as u16)
+            });
+            let sent = be_values(&palette.convert_be_network());
+            let water = palette.convert_be_water_network();
+            let water = water.as_ref().map(be_values);
+            for (i, &sent) in sent.iter().enumerate() {
+                let id = palette.get(i >> 8, i & 15, i >> 4 & 15);
+                assert_eq!(sent, BlockState::to_be_network_id(id), "{states} at {i}");
+                let layer = BlockState::to_be_network_id(super::bedrock_water_state(id));
+                assert_eq!(water.as_ref().map_or(layer, |water| water[i]), layer);
+            }
+        }
+    }
+
+    #[test]
+    fn bedrock_biomes_cover_their_four_blocks() {
+        for biomes in [2, 5, 30, 60] {
+            let palette = BiomePalette::from_fn(|x, y, z| ((x + y * 4 + z * 16) % biomes) as u8);
+            let sent = be_values(&palette.convert_be_network());
+            for (i, sent) in sent.into_iter().enumerate() {
+                let id = palette.get((i >> 8) / 4, (i & 15) / 4, (i >> 4 & 15) / 4);
+                let biome = pumpkin_data::biome::Biome::from_id(id);
+                assert_eq!(sent, biome.map_or(1, |biome| biome.be_network_id));
+            }
+        }
     }
 
     #[test]

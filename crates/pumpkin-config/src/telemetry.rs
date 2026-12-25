@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct TelemetryConfig {
-    /// Whether anonymous telemetry is enabled. Default is true.
+    /// Whether anonymous telemetry is enabled. Default is false.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Custom telemetry backend ingestion endpoint.
@@ -25,8 +25,9 @@ pub struct TelemetryConfig {
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            endpoint: "https://telemetry.pumpkinmc.org/v1/heartbeat".to_string(),
+            // Nothing leaves the owner's computer unless they ask for it.
+            enabled: false,
+            endpoint: String::new(),
             interval_secs: 300,
             public: false,
             server_name: None,
@@ -46,11 +47,8 @@ mod tests {
     #[test]
     fn telemetry_default() {
         let default_config = TelemetryConfig::default();
-        assert!(default_config.enabled);
-        assert_eq!(
-            default_config.endpoint,
-            "https://telemetry.pumpkinmc.org/v1/heartbeat"
-        );
+        assert!(!default_config.enabled);
+        assert_eq!(default_config.endpoint, "");
         assert_eq!(default_config.interval_secs, 300);
         assert!(!default_config.public);
         assert_eq!(default_config.server_name, None);

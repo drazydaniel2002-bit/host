@@ -25,7 +25,10 @@ use pumpkin_protocol::{
             config::{SAcknowledgeFinishConfig, SClientInformationConfig, SKnownPacks},
             handshake::SHandShake,
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SChunkBatch, SConfirmTeleport, SKeepAlive, SPlayerLoaded, SPlayerPosition},
+            play::{
+                SChunkBatch, SClientTickEnd, SConfirmTeleport, SKeepAlive, SPlayerLoaded,
+                SPlayerPosition,
+            },
         },
     },
     packet::MultiVersionJavaPacket,
@@ -60,6 +63,8 @@ pub struct Bot {
     sitio: Vector3<f64>,
     /// Los que llegaron mientras entraba.
     chunks: u64,
+    /// El número del último paquete recibido, para contar por dónde iba si se cae.
+    ultimo: i32,
 }
 
 /// La respuesta a cada tanda de chunks: que mande todos los que pueda.
@@ -67,9 +72,21 @@ const RECIBIDA: SChunkBatch = SChunkBatch {
     chunks_per_tick: 64.0,
 };
 
+/// A la que se vuela.
+const ALTURA: f64 = 200.0;
+
 async fn mandar<P: ClientPacket + MultiVersionJavaPacket>(
     salida: &mut Salida,
     paquete: &P,
+) -> Result<(), String> {
+    mandar_con(salida, paquete, &[]).await
+}
+
+/// `mandar` con algo más al final: lo que el juego manda y el motor no mira, pero Paper sí.
+async fn mandar_con<P: ClientPacket + MultiVersionJavaPacket>(
+    salida: &mut Salida,
+    paquete: &P,
+    cola: &[u8],
 ) -> Result<(), String> {
     let mut datos = Vec::new();
     datos
@@ -78,6 +95,7 @@ async fn mandar<P: ClientPacket + MultiVersionJavaPacket>(
     paquete
         .write_packet_data(&mut datos, &CURRENT_MC_VERSION)
         .map_err(|e| format!("{e:?}"))?;
+    datos.extend_from_slice(cola);
     salida
         .write_packet(Bytes::from(datos))
         .await
@@ -101,10 +119,20 @@ const fn confirmar(p: &CPlayerPosition) -> SConfirmTeleport {
 
 impl Bot {
     async fn leer(&mut self) -> Result<RawPacket, String> {
-        timeout(Duration::from_secs(60), self.entrada.get_raw_packet())
+        let (nombre, ultimo) = (&self.nombre, self.ultimo);
+        let paquete = timeout(Duration::from_secs(60), self.entrada.get_raw_packet())
             .await
-            .map_err(|_| format!("{}: el servidor calla", self.nombre))?
-            .map_err(|e| format!("{}: {e}", self.nombre))
+            .map_err(|_| format!("{nombre}: el servidor calla tras el paquete {ultimo}"))?
+            .map_err(|e| format!("{nombre}: {e} tras el paquete {ultimo}"))?;
+        self.ultimo = paquete.id;
+        if std::env::var_os("BANCO_VER").is_some() && paquete.payload.len() < 700 {
+            eprintln!(
+                "  {nombre} {} {}",
+                paquete.id,
+                String::from_utf8_lossy(&paquete.payload)
+            );
+        }
+        Ok(paquete)
     }
 
     pub async fn entrar(direccion: SocketAddr, nombre: &str, vista: u8) -> Result<Self, String> {
@@ -119,6 +147,7 @@ impl Bot {
             salida: TCPNetworkEncoder::new(BufWriter::new(escribir)),
             sitio: Vector3::new(0.0, 0.0, 0.0),
             chunks: 0,
+            ultimo: -1,
         };
         let saludo = SHandShake {
             protocol_version: VarInt(CURRENT_MC_VERSION.protocol_version()),
@@ -159,7 +188,8 @@ impl Bot {
             text_filtering: false,
             server_listing: true,
         };
-        mandar(&mut bot.salida, &datos).await?;
+        // Las partículas: todas.
+        mandar_con(&mut bot.salida, &datos, &[0]).await?;
         loop {
             let id = bot.leer().await?.id;
             if id == CKnownPacks::to_id(CURRENT_MC_VERSION) {
@@ -224,15 +254,14 @@ impl Bot {
         let Self {
             mut entrada,
             salida,
-            sitio: mut inicio,
+            sitio: inicio,
             chunks,
             ..
         } = self;
         cuentas.chunks.fetch_add(chunks, Relaxed);
-        // Por encima de cualquier montaña.
-        inicio.y = inicio.y.max(200.0);
         let (salida, aqui) = (tokio::sync::Mutex::new(salida), Mutex::new(inicio));
-        let (chunk, fin_tanda, latido, mueve) = (
+        let (adios, chunk, fin_tanda, latido, mueve) = (
+            clientbound::play::DISCONNECT.to_id(CURRENT_MC_VERSION),
             clientbound::play::LEVEL_CHUNK_WITH_LIGHT.to_id(CURRENT_MC_VERSION),
             clientbound::play::CHUNK_BATCH_FINISHED.to_id(CURRENT_MC_VERSION),
             CKeepAlive::to_id(CURRENT_MC_VERSION),
@@ -241,7 +270,12 @@ impl Bot {
         let contestar = async {
             loop {
                 let paquete = entrada.get_raw_packet().await.map_err(|e| e.to_string())?;
-                if paquete.id == chunk {
+                if paquete.id == adios {
+                    return Err(format!(
+                        "lo han echado: {}",
+                        String::from_utf8_lossy(&paquete.payload)
+                    ));
+                } else if paquete.id == chunk {
                     cuentas.chunks.fetch_add(1, Relaxed);
                 } else if paquete.id == fin_tanda {
                     mandar(&mut *salida.lock().await, &RECIBIDA).await?;
@@ -271,6 +305,8 @@ impl Bot {
                 antes = ahora;
                 let position = {
                     let mut aqui = aqui.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Por encima de cualquier montaña, sin dar saltos que un servidor tome por trampa.
+                    aqui.y += (ALTURA - aqui.y).clamp(0.0, 5.0);
                     aqui.x += dx * paso;
                     aqui.z += dz * paso;
                     *aqui
@@ -279,7 +315,10 @@ impl Bot {
                     position,
                     collision: 0,
                 };
-                mandar(&mut *salida.lock().await, &paquete).await?;
+                let mut salida = salida.lock().await;
+                mandar(&mut salida, &paquete).await?;
+                // Paper echa a quien se mueve dos veces sin decir que se ha acabado su tick.
+                mandar(&mut salida, &SClientTickEnd).await?;
             }
             Ok(())
         };

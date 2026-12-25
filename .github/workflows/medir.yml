@@ -1,12 +1,12 @@
 name: medir
-# El estudio de rendimiento: compila Pumpkin sin tocar y variantes del motor con los mismos ajustes, y las compara
+# El estudio de rendimiento: compila la base sin tocar y variantes del motor con los mismos ajustes, y las compara
 # alternándolas en la misma máquina. A mano (Actions → medir → Run workflow), al cambiar algo del motor o al ponerse al día.
 
 on:
   workflow_dispatch:
     inputs:
       pumpkin:
-        description: El commit de Pumpkin con el que se compara
+        description: El commit de la base con el que se compara
         default: 731287dd6026db5f6c08bdb7b02aa05897bc4307
       vueltas:
         description: Vueltas de cada motor

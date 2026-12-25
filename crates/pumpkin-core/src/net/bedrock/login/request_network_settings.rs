@@ -101,6 +101,9 @@ impl BedrockClient {
             .info
             .clone();
 
+        // The client compresses from its very next packet, which can arrive before we hear that
+        // this one was written.
+        self.set_incoming_compression(&compression).await;
         self.send_packet(&CNetworkSettings {
             compression_threshold: compression.threshold as u16,
             compression_algorithm: 0,
@@ -110,7 +113,7 @@ impl BedrockClient {
             sctp_recovery_profile: CNetworkSettings::SCTP_RECOVERY_PROFILE_FAST,
         })
         .await;
-        self.set_compression(compression).await;
+        self.set_outgoing_compression(&compression).await;
         true
     }
 }

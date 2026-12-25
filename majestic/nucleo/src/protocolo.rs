@@ -46,6 +46,12 @@ pub enum Orden {
     Copiar {
         nota: String,
     },
+    /// Qué puede seguir a un comando a medio escribir. Contesta [`Aviso::Completar`] con el mismo `n`, solo a quien
+    /// pregunta y solo si el servidor está encendido.
+    Completar {
+        n: u32,
+        texto: String,
+    },
     /// Los ajustes de `majestic.toml` han cambiado.
     Releer,
     /// Apaga el servidor (si está encendido) y cierra el guardián.
@@ -77,6 +83,12 @@ pub enum Aviso {
     },
     Router {
         router: Router,
+    },
+    Completar {
+        n: u32,
+        /// Desde qué byte del texto se cambia por una de las opciones.
+        desde: usize,
+        opciones: Vec<String>,
     },
     Error {
         texto: String,
@@ -193,6 +205,8 @@ pub const MARCA_MOTOR: char = '\u{1e}';
 pub const GUARDAR: &str = "\u{1e}guardar";
 /// …y que siga como antes.
 pub const SEGUIR: &str = "\u{1e}seguir";
+/// …y qué puede seguir a un comando: `completar <de quién> <texto>`.
+pub const COMPLETAR: &str = "\u{1e}completar";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -204,6 +218,12 @@ pub enum DelMotor {
     /// Terminó el guardado pedido con [`GUARDAR`].
     Guardado {
         bien: bool,
+    },
+    /// La respuesta a [`COMPLETAR`]; `n` es lo que se le mandó.
+    Completar {
+        n: String,
+        desde: usize,
+        opciones: Vec<String>,
     },
 }
 
@@ -241,6 +261,11 @@ mod tests {
         let linea = "\u{1e}{\"t\":\"jugadores\",\"lista\":[{\"nombre\":\"Dan\",\"uuid\":\"u\",\"ping\":12,\"mundo\":\"minecraft:overworld\",\"modo\":\"survival\"}]}";
         assert!(matches!(del_motor(linea), Some(DelMotor::Jugadores { lista }) if lista[0].nombre == "Dan"));
         assert_eq!(del_motor("\u{1e}{\"t\":\"guardado\",\"bien\":true}"), Some(DelMotor::Guardado { bien: true }));
+        let linea = "\u{1e}{\"desde\":3,\"n\":\"4-7\",\"opciones\":[\"day\"],\"t\":\"completar\"}";
+        assert_eq!(
+            del_motor(linea),
+            Some(DelMotor::Completar { n: "4-7".into(), desde: 3, opciones: vec!["day".into()] })
+        );
         assert_eq!(del_motor("{\"t\":\"guardado\",\"bien\":true}"), None);
         assert_eq!(del_motor("\u{1e}{\"t\":\"otra\"}"), None);
     }

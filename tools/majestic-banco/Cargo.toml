@@ -8,16 +8,21 @@ description = "Majestic Host: mide un motor ya compilado con jugadores de mentir
 publish = false
 
 [dependencies]
+async-trait.workspace = true
+base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
+pumpkin-auth.workspace = true
 pumpkin-data.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
+pumpkin-world.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 uuid.workspace = true
+webrtc.workspace = true
 
 [lints]
 workspace = true

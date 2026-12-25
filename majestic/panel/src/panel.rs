@@ -3,7 +3,12 @@
 use crate::{
     campo::{Campo, Suceso as DeCampo},
     estilo::*,
-    paginas::{self, consola::Consola},
+    paginas::{
+        self,
+        archivos::Archivos,
+        consola::Consola,
+        plugins::{Conocido, Decidir, Tienda},
+    },
     piezas::tapar,
     ventana,
     vivo::{Que, Suceso, Vivo},
@@ -23,7 +28,7 @@ use majestic_host_nucleo::{
     mundos::{self, Mundo},
     plugins::{self, Plugin},
     protocolo::{Aviso, Estado, Orden},
-    red, rutas,
+    puente, red, rutas,
     servidores::{self, Servidor},
 };
 use std::{
@@ -48,25 +53,29 @@ pub struct Opciones {
 pub enum Pagina {
     Resumen,
     Consola,
-    Jugadores,
+    Archivos,
     Configuracion,
-    Rendimiento,
-    Mundo,
     Plugins,
+    Jugadores,
+    Mundo,
+    Rendimiento,
     Red,
+    Arranque,
     Automatico,
 }
 
 impl Pagina {
-    pub const TODAS: [(Self, &'static str); 9] = [
+    pub const TODAS: [(Self, &'static str); 11] = [
         (Self::Resumen, "Resumen"),
         (Self::Consola, "Consola"),
-        (Self::Jugadores, "Jugadores"),
+        (Self::Archivos, "Archivos"),
         (Self::Configuracion, "Configuración"),
-        (Self::Rendimiento, "Rendimiento"),
-        (Self::Mundo, "Mundos y copias"),
         (Self::Plugins, "Plugins"),
+        (Self::Jugadores, "Jugadores"),
+        (Self::Mundo, "Mundos"),
+        (Self::Rendimiento, "Rendimiento"),
         (Self::Red, "Conexión"),
+        (Self::Arranque, "Arranque"),
         (Self::Automatico, "Automático"),
     ];
 }
@@ -86,11 +95,27 @@ pub enum Motor {
 /// Lo que se pregunta encima de todo lo demás.
 pub enum Pregunta {
     Nuevo(paginas::nuevo::Nuevo),
-    Borrar { copias: bool },
+    Borrar {
+        copias: bool,
+    },
     Restaurar(Copia),
     BorrarCopia(Copia),
     Forzar,
     QuitarPlugin(Plugin),
+    /// Qué se le deja hacer a un plugin.
+    Permisos(Decidir),
+    BorrarArchivo {
+        ruta: String,
+        carpeta: bool,
+    },
+    /// Otro programa ha cambiado el archivo que se está editando.
+    PisarArchivo,
+    /// Salir del editor con cambios sin guardar.
+    DejarArchivo,
+    /// Pasar el mundo a otro formato.
+    Formato(&'static str),
+    /// En qué se diferencia este motor de los demás.
+    Motor,
 }
 
 /// Lo que está en el disco del servidor elegido. Se lee en otro hilo.
@@ -98,7 +123,10 @@ pub enum Pregunta {
 pub struct Datos {
     pub copias: Vec<Copia>,
     pub mundos: Vec<Mundo>,
-    pub plugins: Vec<Plugin>,
+    pub plugins: Vec<Conocido>,
+    /// El puente de Paper y sus `.jar`.
+    pub puente: puente::Estado,
+    pub jars: Vec<Plugin>,
     pub administradores: Vec<Apuntado>,
     pub blanca: Vec<Apuntado>,
     pub vetados: Vec<Apuntado>,
@@ -139,6 +167,10 @@ pub struct Panel {
     pub(crate) datos: Datos,
     pub(crate) editor: Option<Editor>,
     pub(crate) consola: Consola,
+    pub(crate) archivos: Archivos,
+    pub(crate) tienda: Tienda,
+    /// Se le está preguntando al motor por los plugins que no conoce.
+    pub(crate) conociendo: bool,
     pub(crate) campos: HashMap<String, (Entity<Campo>, Subscription)>,
     /// Dónde está el ratón en cada gráfica.
     pub(crate) ratones: HashMap<&'static str, Rc<Cell<Option<f32>>>>,
@@ -207,6 +239,9 @@ impl Panel {
             datos: Datos::default(),
             editor: None,
             consola: Consola::nueva(),
+            archivos: Archivos::default(),
+            tienda: Tienda::default(),
+            conociendo: false,
             campos: HashMap::new(),
             ratones: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -230,7 +265,21 @@ impl Panel {
             yo.encender(&id, cx);
         }
         yo.mirar_motor(cx);
+        yo.mirar_disco(cx);
         yo
+    }
+
+    /// Si el disco es de estado sólido y cuánto le queda: preguntarlo tarda, así que llega después.
+    fn mirar_disco(&self, cx: &mut Context<Self>) {
+        let mira = cx.background_spawn(async { Equipo::leer(&rutas::servidores()) });
+        cx.spawn(async move |yo, cx| {
+            let e = mira.await;
+            let _ = yo.update(cx, |yo, cx| {
+                (yo.equipo.disco_libre, yo.equipo.disco_solido) = (e.disco_libre, e.disco_solido);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ── Los servidores ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -263,6 +312,7 @@ impl Panel {
         self.datos = Datos::default();
         self.campos.retain(|clave, _| clave.starts_with("nuevo:"));
         self.consola.otra();
+        self.archivos = Archivos::default();
         self.copiado = None;
         self.leer_config();
         self.refrescar(cx);
@@ -322,7 +372,9 @@ impl Panel {
             Datos {
                 copias: copias::listar(&copias::carpeta(&id)),
                 mundos: mundos::listar(&carpeta),
-                plugins: plugins::listar(&carpeta),
+                plugins: plugins::mirar(&carpeta),
+                puente: puente::estado(&carpeta),
+                jars: puente::listar(&carpeta),
                 administradores: lista(Lista::Administradores),
                 blanca: lista(Lista::Blanca),
                 vetados: lista(Lista::Vetados),
@@ -334,6 +386,10 @@ impl Panel {
             let _ = yo.update(cx, |yo, cx| {
                 if yo.elegido == de {
                     yo.datos = datos;
+                    if yo.pagina == Pagina::Archivos && yo.archivos.abierto.is_none() {
+                        yo.leer_carpeta(cx);
+                    }
+                    yo.conocer_plugins(cx);
                     cx.notify();
                 }
             });
@@ -399,6 +455,10 @@ impl Panel {
                 self.tras_motor = Some(id.to_string());
                 return self.bajar_motor(cx);
             }
+        }
+        // Un plugin sin decidir no carga: mejor preguntarlo ahora que descubrirlo dentro del juego.
+        if self.elegido.as_deref() == Some(id) && self.decidir_siguiente(true, cx) {
+            return;
         }
         self.mandar_abriendo(id, Orden::Encender);
         if let Some(vivo) = self.vivos.get_mut(id) {
@@ -481,6 +541,9 @@ impl Panel {
                     }
                     EstadoCopia::Haciendo { .. } => {}
                 },
+                Que::Aviso(Aviso::Completar { n, desde, opciones }) if es_este => {
+                    self.consola.propuestas(*n, *desde, opciones);
+                }
                 _ => {}
             }
         }
@@ -546,6 +609,7 @@ impl Panel {
                     Ok(m) => {
                         yo.motor = Motor::Listo(m.version);
                         yo.motor_nuevo = None;
+                        yo.conocer_plugins(cx);
                         if let Some(id) = yo.tras_motor.take() {
                             yo.encender(&id, cx);
                         }
@@ -671,7 +735,13 @@ impl Panel {
         let secreto = clave.starts_with("cfg:") && paginas::configuracion::es_secreto(&clave[4..]);
         let campo = cx.new(|cx| {
             let campo = Campo::nuevo(&texto, pista.to_string(), window, cx);
-            if secreto { campo.secreto() } else { campo }
+            if secreto {
+                campo.secreto()
+            } else if clave == "consola:mandar" {
+                campo.que_completa()
+            } else {
+                campo
+            }
         });
         let de = clave.to_string();
         let escucha = cx.subscribe_in(&campo, window, move |yo, campo, que: &DeCampo, window, cx| {
@@ -699,6 +769,9 @@ impl Panel {
             "cfg" => self.campo_config(resto, texto, que, cx),
             "mapa" => self.campo_mapa(resto, texto, que, cx),
             "nuevo" => self.campo_nuevo(resto, que, cx),
+            "arch" => self.campo_archivos(resto, texto, que, cx),
+            "tienda" => self.campo_tienda(texto, que, cx),
+            "arr" => self.campo_arranque(resto, texto, que, cx),
             "jug" => self.campo_jugadores(texto, que, cx),
             // Los de `majestic.toml` se guardan al salir de ellos o con Intro.
             "aj" if matches!(que, DeCampo::Entra | DeCampo::Sale) => self.campo_ajuste(resto, texto, cx),
@@ -733,8 +806,17 @@ impl Render for Panel {
             self.bienvenida(cx).into_any_element()
         } else {
             let cabecera = self.cabecera(cx);
+            let sin_decidir = self.aviso_sin_decidir(cx);
             let pagina = self.dibujar_pagina(window, cx);
-            div().flex().flex_col().flex_1().min_h_0().child(cabecera).child(pagina).into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(cabecera)
+                .children(sin_decidir)
+                .child(pagina)
+                .into_any_element()
         };
         tapar(false);
         let pregunta = self.dibujar_pregunta(window, cx);

@@ -1,0 +1,62 @@
+diff --git a/java/patchbukkit/build.gradle.kts b/java/patchbukkit/build.gradle.kts
+index c83d5a3..0e0c1d8 100644
+--- a/java/patchbukkit/build.gradle.kts
++++ b/java/patchbukkit/build.gradle.kts
+@@ -72,7 +72,7 @@ dependencies {
+     // protobuf-java must be >= the protoc version; patchbukkit.jar is placed before
+     // Paper's libraries on the classpath so this copy wins.
+     implementation("com.google.protobuf:protobuf-java:$protobufVersion")
+-    implementation("commons-logging:commons-logging:1.4.0")
++    implementation("commons-logging:commons-logging:1.3.6")
+     implementation("commons-collections:commons-collections:3.2.2")
+     implementation("net.bytebuddy:byte-buddy:1.18.15")
+     implementation("net.bytebuddy:byte-buddy-agent:1.18.15")
+diff --git a/rust/src/events/handler.rs b/rust/src/events/handler.rs
+index 039a58d..ca34641 100644
+--- a/rust/src/events/handler.rs
++++ b/rust/src/events/handler.rs
+@@ -1841,7 +1841,7 @@ pub fn handle_wit_event(event_id: u32, server: &WitServer, event: &WitEvent) {
+                 data.cancelled = resp.cancelled;
+             }
+             if blocking {
+-                let _ = event.set_block_piston_extend(&data);
++                let _ = event.set_block_piston_extend(data);
+             }
+         }
+         WitEventType::BlockPistonRetract => {
+@@ -1858,7 +1858,7 @@ pub fn handle_wit_event(event_id: u32, server: &WitServer, event: &WitEvent) {
+                 data.cancelled = resp.cancelled;
+             }
+             if blocking {
+-                let _ = event.set_block_piston_retract(&data);
++                let _ = event.set_block_piston_retract(data);
+             }
+         }
+         WitEventType::NotePlay => {
+@@ -2410,7 +2410,7 @@ pub fn handle_wit_event(event_id: u32, server: &WitServer, event: &WitEvent) {
+                 data.cancelled = resp.cancelled;
+             }
+             if blocking {
+-                let _ = event.set_inventory_move_item(&data);
++                let _ = event.set_inventory_move_item(data);
+             }
+         }
+         WitEventType::InventoryPickupItem => {
+@@ -3358,7 +3358,7 @@ pub fn handle_wit_event(event_id: u32, server: &WitServer, event: &WitEvent) {
+                 }
+             }
+             if blocking {
+-                let _ = event.set_entity_damage_by_block(&data);
++                let _ = event.set_entity_damage_by_block(data);
+             }
+         }
+         WitEventType::EntityDamageByEntity => {
+@@ -3382,7 +3382,7 @@ pub fn handle_wit_event(event_id: u32, server: &WitServer, event: &WitEvent) {
+                 }
+             }
+             if blocking {
+-                let _ = event.set_entity_damage_by_entity(&data);
++                let _ = event.set_entity_damage_by_entity(data);
+             }
+         }
+         WitEventType::EntityDropItem => {

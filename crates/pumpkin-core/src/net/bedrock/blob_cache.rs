@@ -5,6 +5,9 @@ use rustc_hash::FxHashMap;
 
 /// Blob bytes kept per client before the oldest are evicted.
 const MAX_BLOB_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Of those, bytes the client already answered for. It has them, and a chunk that needs one again
+/// brings its own copy, so they only cover a repeated request.
+const MAX_ANSWERED_BYTES: usize = 512 * 1024;
 
 struct Entry {
     blob: Bytes,
@@ -25,6 +28,7 @@ pub struct BlobCache {
     answered: VecDeque<(u64, u64)>,
     next_seq: u64,
     bytes: usize,
+    answered_bytes: usize,
 }
 
 impl BlobCache {
@@ -41,6 +45,7 @@ impl BlobCache {
             if entry.answered {
                 entry.answered = false;
                 entry.seq = seq;
+                self.answered_bytes -= entry.blob.len();
                 self.unanswered.push_back((hash, seq));
                 self.compact();
             }
@@ -69,6 +74,9 @@ impl BlobCache {
     pub fn remove(&mut self, hash: u64) {
         if let Some(entry) = self.blobs.remove(&hash) {
             self.bytes -= entry.blob.len();
+            if entry.answered {
+                self.answered_bytes -= entry.blob.len();
+            }
         }
     }
 
@@ -83,7 +91,9 @@ impl BlobCache {
         }
         entry.answered = true;
         entry.seq = seq;
+        self.answered_bytes += entry.blob.len();
         self.answered.push_back((hash, seq));
+        self.evict();
     }
 
     #[must_use]
@@ -120,7 +130,7 @@ impl BlobCache {
     }
 
     fn evict(&mut self) {
-        while self.bytes > MAX_BLOB_CACHE_BYTES {
+        while self.bytes > MAX_BLOB_CACHE_BYTES || self.answered_bytes > MAX_ANSWERED_BYTES {
             let Some((hash, seq)) = self
                 .answered
                 .pop_front()
@@ -162,26 +172,50 @@ mod tests {
     #[test]
     fn answered_blobs_are_evicted_before_unanswered_ones() {
         let mut cache = BlobCache::new();
-        cache.insert(1, blob(MAX_BLOB_CACHE_BYTES / 2));
-        cache.insert(2, blob(MAX_BLOB_CACHE_BYTES / 2));
+        cache.insert(1, blob(MAX_BLOB_CACHE_BYTES - 10));
+        cache.insert(2, blob(10));
         cache.mark_answered(2);
 
         cache.insert(3, blob(1));
 
         assert!(cache.get(1).is_some());
         assert!(cache.get(2).is_none());
-        assert_eq!(cache.bytes(), MAX_BLOB_CACHE_BYTES / 2 + 1);
+        assert_eq!(cache.bytes(), MAX_BLOB_CACHE_BYTES - 9);
+    }
+
+    #[test]
+    fn blobs_the_client_already_has_do_not_pile_up() {
+        let mut cache = BlobCache::new();
+        for hash in 0..200 {
+            cache.insert(hash, blob(10 * 1024));
+            cache.mark_answered(hash);
+        }
+        assert!(cache.bytes() <= MAX_ANSWERED_BYTES);
+        assert!(cache.get(0).is_none());
+        assert!(cache.get(199).is_some());
+
+        // Waiting for an answer again, it no longer counts as answered
+        cache.insert(199, blob(10 * 1024));
+        cache.insert(200, blob(MAX_ANSWERED_BYTES));
+        cache.mark_answered(200);
+        assert!(cache.get(199).is_some());
+        assert!(cache.get(200).is_some());
+        cache.remove(200);
+        cache.remove(199);
+        assert!(cache.is_empty());
+        assert_eq!((cache.bytes(), cache.answered_bytes), (0, 0));
     }
 
     #[test]
     fn answered_blob_sent_again_is_not_evicted_first() {
         let mut cache = BlobCache::new();
-        cache.insert(1, blob(MAX_BLOB_CACHE_BYTES / 2));
-        cache.insert(2, blob(MAX_BLOB_CACHE_BYTES / 2));
+        cache.insert(1, blob(10));
+        cache.insert(2, blob(10));
         cache.mark_answered(2);
         cache.mark_answered(1);
+        cache.insert(4, blob(MAX_BLOB_CACHE_BYTES - 20));
         // A new chunk references 2 again before the client answered for it
-        cache.insert(2, blob(MAX_BLOB_CACHE_BYTES / 2));
+        cache.insert(2, blob(10));
 
         cache.insert(3, blob(1));
 

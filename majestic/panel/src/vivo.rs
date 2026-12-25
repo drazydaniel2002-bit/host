@@ -117,7 +117,7 @@ impl Vivo {
                 }
             }
             Que::Aviso(aviso) => match aviso {
-                Aviso::Dentro { .. } | Aviso::Error { .. } => {}
+                Aviso::Dentro { .. } | Aviso::Error { .. } | Aviso::Completar { .. } => {}
                 Aviso::Estado { estado } => {
                     if *estado == Estado::Arrancando {
                         self.medidas.clear();

@@ -125,12 +125,14 @@ jobs:
           set -euo pipefail
           sha256sum dist/MajesticHost.exe | tee dist/MajesticHost.exe.sha256
           cat > notas.md <<EOF
-          **Majestic Host para Windows**: monta y lleva servidores de Minecraft (Java y Bedrock) en tu PC.
+          **Majestic Host para Windows**: monta y lleva servidores de Minecraft en tu PC, con motor propio en Rust. Entran los
+          de Java y, si lo activas, los de Bedrock.
 
           Descarga **MajesticHost.exe** y ábrelo. La primera vez que enciendas un servidor baja su motor.
           Enlace fijo (siempre la última): https://github.com/${GITHUB_REPOSITORY}/releases/download/majestic-host/MajesticHost.exe
 
-          Compilado de \`${GITHUB_SHA}\`. El panel es LGPL-3.0; el motor, [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), GPL-3.0.
+          Compilado de \`${GITHUB_SHA}\`. El panel es LGPL-3.0 y el motor, Majestic Core, GPL-3.0:
+          [licencias y créditos](https://github.com/${GITHUB_REPOSITORY}/blob/main/AVISOS.md).
 
           NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
           EOF

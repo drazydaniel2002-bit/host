@@ -1,4 +1,8 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -15,8 +19,9 @@ use pumpkin_auth::{jwt::Jwks, p384::ecdsa::SigningKey};
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use serde::Serialize;
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, lookup_host},
     sync::{Mutex, OnceCell, mpsc},
+    time::timeout,
 };
 use tracing::{debug, info, trace, warn};
 
@@ -25,11 +30,13 @@ use crate::server::Server;
 use super::ice_socket::IceSocket;
 use super::state::NetherNetState;
 use super::{
-    discovery::NetherNetDiscovery, ice_router::IceRouter, peer::negotiate_direct,
+    discovery::NetherNetDiscovery, ice_mux::IceMux, peer::negotiate_direct,
     session::IncomingSession,
 };
 
 const MAX_SDP_SIZE: usize = 1 << 20;
+/// How long a join waits for the DNS server when the player typed a host name.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Accepts Bedrock `NetherNet` connections negotiated through Mojang's HTTP endpoint.
 pub struct NetherNetListener {
@@ -48,16 +55,13 @@ impl NetherNetListener {
         let address = config.address;
         let listener = TcpListener::bind(address).await?;
         let local_addr = listener.local_addr()?;
-        let ice_router = Arc::new(
-            IceRouter::bind(
-                ice_socket,
-                Arc::downgrade(server),
-                server.server_guid,
-                server.stop_token.clone(),
-            )
-            .await?,
-        );
-        let ice_local_addr = ice_router.public_addr();
+        let ice_mux = Arc::new(IceMux::new(
+            ice_socket,
+            Arc::downgrade(server),
+            server.server_guid,
+            server.stop_token.clone(),
+        )?);
+        let ice_local_addr = ice_mux.public_addr();
         let (incoming, receiver) = mpsc::channel(128);
         let state = NetherNetState {
             server: Arc::downgrade(server),
@@ -68,7 +72,7 @@ impl NetherNetListener {
             stun_servers: config.stun_servers.clone().into(),
             ice_local_addr,
             external_ip: config.external_ip,
-            ice_router,
+            ice_mux,
             stop_token: server.stop_token.clone(),
         };
         let router = Router::new()
@@ -119,7 +123,6 @@ impl NetherNetListener {
         });
 
         info!("Bedrock NetherNet signaling is listening on {local_addr}");
-        info!("Bedrock NetherNet ICE is listening on {ice_local_addr}");
         Ok(Self {
             incoming: Mutex::new(receiver),
             local_addr,
@@ -214,10 +217,11 @@ async fn join(
 
     let host = headers.get(HOST).and_then(|host| host.to_str().ok());
     let uri_authority = uri.authority().map(axum::http::uri::Authority::as_str);
-    let advertised_ip = host
-        .or(uri_authority)
-        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok())
-        .and_then(|authority| authority.host().parse().ok());
+    let advertised_ip = match host.or(uri_authority) {
+        // A configured address wins, so there is nothing to look up.
+        Some(host) if state.external_ip.is_none() => resolve_authority(host).await,
+        _ => None,
+    };
     trace!(
         ?host,
         ?uri_authority,
@@ -237,5 +241,55 @@ async fn join(
             warn!("NetherNet negotiation with {address} failed: {error}");
             (StatusCode::BAD_REQUEST, error).into_response()
         }
+    }
+}
+
+/// The address the client reached us at: ICE has to offer that one, because behind a router the
+/// local ones are of no use to it. Players also type host names (dynamic DNS), so those are looked up.
+async fn resolve_authority(authority: &str) -> Option<IpAddr> {
+    let authority: axum::http::uri::Authority = authority.parse().ok()?;
+    let host = authority.host();
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse() {
+        return Some(ip);
+    }
+    match timeout(RESOLVE_TIMEOUT, lookup_host((host, 0))).await {
+        Ok(Ok(addresses)) => {
+            let mut addresses: Vec<IpAddr> = addresses.map(|address| address.ip()).collect();
+            // The ICE socket listens on IPv4 unless configured otherwise.
+            addresses.sort_by_key(IpAddr::is_ipv6);
+            addresses.first().copied()
+        }
+        Ok(Err(error)) => {
+            debug!(%host, "Could not resolve the NetherNet host name: {error}");
+            None
+        }
+        Err(_) => {
+            debug!(%host, "Timed out resolving the NetherNet host name");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolves_what_players_type() {
+        let ip = |text: &str| text.parse::<IpAddr>().ok();
+        assert_eq!(
+            resolve_authority("203.0.113.7:19132").await,
+            ip("203.0.113.7")
+        );
+        assert_eq!(
+            resolve_authority("[2001:db8::1]:19132").await,
+            ip("2001:db8::1")
+        );
+        assert_eq!(resolve_authority("localhost:19132").await, ip("127.0.0.1"));
+        assert_eq!(resolve_authority("no such host").await, None);
     }
 }

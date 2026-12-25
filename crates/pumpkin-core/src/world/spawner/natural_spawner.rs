@@ -247,17 +247,16 @@ impl LocalMobCapCalculator {
         world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            if let Some(count) = self.player_mob_counts.get(&player) {
-                if count.can_spawn(category) {
-                    return true;
-                }
-            } else {
-                return true;
-            }
-        }
-        false
+        self.can_spawn_near(category, &self.get_players_near(world, chunk_pos))
+    }
+
+    /// `can_spawn` with the players near the chunk already looked up.
+    fn can_spawn_near(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        players.iter().any(|player| {
+            self.player_mob_counts
+                .get(player)
+                .is_none_or(|count| count.can_spawn(category))
+        })
     }
 }
 
@@ -548,21 +547,35 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    // The same for every category, and most active chunks are too far from everybody.
+    let mob_cap = &spawn_state.local_mob_cap_calculator;
+    let players = mob_cap.get_players_near(world, chunk_pos);
+    if players.is_empty() {
+        return;
+    }
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
+        if mob_cap.can_spawn_near(category, &players) {
             let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
-            if random_pos.0.y > world.min_y {
-                spawn_category_for_position(
+            // Most of these are inside stone. The chunk is at hand: no need to look it up.
+            if random_pos.0.y > world.min_y && !is_solid_in_chunk(chunk, &random_pos) {
+                spawn_groups_from_position(
                     category,
                     world,
                     random_pos,
-                    &chunk_pos,
+                    chunk_pos,
                     spawn_state,
                     is_thundering,
                 );
             }
         }
     }
+}
+
+fn is_solid_in_chunk(chunk: &ChunkData, pos: &BlockPos) -> bool {
+    chunk
+        .section
+        .get_block_absolute_y((pos.0.x & 15) as usize, pos.0.y, (pos.0.z & 15) as usize)
+        .is_some_and(|id| BlockState::from_id(id).is_solid_block())
 }
 
 pub fn get_random_pos_within(
@@ -820,7 +833,6 @@ pub fn adjust_spawn_position(
     pos
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn spawn_category_for_position(
     category: &'static MobCategory,
     world: &Arc<World>,
@@ -829,12 +841,21 @@ pub fn spawn_category_for_position(
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
-    let y_start = pos.0.y;
-    let state = world.get_block_state(&pos);
-    if state.is_solid_block() {
-        return;
+    if !world.get_block_state(&pos).is_solid_block() {
+        spawn_groups_from_position(category, world, pos, *chunk_pos, spawn_state, is_thundering);
     }
+}
 
+#[allow(clippy::too_many_lines)]
+fn spawn_groups_from_position(
+    category: &'static MobCategory,
+    world: &Arc<World>,
+    pos: BlockPos,
+    chunk_pos: Vector2<i32>,
+    spawn_state: &SpawnState,
+    is_thundering: bool,
+) {
+    let y_start = pos.0.y;
     let mut rng = rng();
     let mut cluster_size = 0;
 
@@ -862,7 +883,7 @@ pub fn spawn_category_for_position(
                 && is_right_distance_to_player_and_spawn_point(
                     world,
                     &check_pos,
-                    chunk_pos,
+                    &chunk_pos,
                     player_distance_sq,
                 )
             {
@@ -1123,10 +1144,11 @@ pub fn is_valid_spawn_position_for_type(
     {
         return false;
     }
-    if !entity_type.summonable || !can_spawn_mob_at(world, category, spawner, block_pos) {
-        return false;
-    }
-    if !is_spawn_position_ok(world, block_pos, entity_type) {
+    // Neither check changes anything, so the cheap one that fails most often goes first.
+    if !entity_type.summonable
+        || !is_spawn_position_ok(world, block_pos, entity_type)
+        || !can_spawn_mob_at(world, category, spawner, block_pos)
+    {
         return false;
     }
     if !check_spawn_rules(

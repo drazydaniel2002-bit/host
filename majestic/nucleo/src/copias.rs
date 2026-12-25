@@ -324,7 +324,7 @@ mod tests {
         fs::write(dir.join("world/region/r.0.0.pump"), vec![7u8; 300_000]).unwrap();
         fs::write(dir.join("world/session.lock"), b"x").unwrap();
         fs::write(dir.join("logs/a.log"), b"x").unwrap();
-        fs::write(dir.join("pumpkin.toml"), b"seed = \"1\"").unwrap();
+        fs::write(dir.join("core.toml"), b"seed = \"1\"").unwrap();
         fs::write(dir.join("majestic.toml"), b"nombre = \"A\"").unwrap();
         fs::write(dir.join("guardian.json"), b"clave").unwrap();
     }

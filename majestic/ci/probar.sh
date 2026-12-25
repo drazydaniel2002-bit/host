@@ -21,9 +21,9 @@ paso encender; "$H" encender prueba-nandu
 sleep 5; "$H" estado prueba-nandu
 "$H" estado prueba-nandu | grep -Eq '^(19|20)[.,]' || mal "no va a 20 TPS sin nadie dentro"
 paso comando; "$H" comando prueba-nandu say hola a todos; sleep 1
-(timeout 3 "$H" consola prueba-nandu < /dev/null || true) > consola.txt; grep -q 'hola a todos' consola.txt || mal "el comando no llega"
+(timeout 3 "$H" consola prueba-nandu < /dev/null || true) > "$MAJESTIC_HOST_DATOS/consola.txt"; grep -q 'hola a todos' "$MAJESTIC_HOST_DATOS/consola.txt" || mal "el comando no llega"
 paso copiar; copia=$("$H" copiar prueba-nandu de prueba | awk '{print $1}'); echo "$copia"
-paso opción; "$H" config prueba-nandu networking.java.max_players 7; grep -q 'max_players = 7' "$S/pumpkin.toml"
+paso opción; "$H" config prueba-nandu networking.java.max_players 7; grep -q 'max_players = 7' "$S/core.toml"
 paso tirarlo
 if [[ "${OS:-}" == Windows_NT ]]; then
   taskkill //F //IM 'majestic-motor*'

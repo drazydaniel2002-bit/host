@@ -1,6 +1,6 @@
 pub mod discovery;
 mod endpoint;
-mod ice_router;
+mod ice_mux;
 pub mod ice_socket;
 mod identity;
 mod peer;

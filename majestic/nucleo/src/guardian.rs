@@ -5,12 +5,12 @@
 //! esperan. El motor habla por su salida estándar y recibe los comandos por la entrada.
 use crate::{
     ajustes::{Accion, Ajustes},
-    configuracion::Configuracion,
+    configuracion::{self, Configuracion},
     copias,
     equipo::{self, Equipo},
     motor,
     protocolo::{self, Aviso, DelMotor, Direccion, Estado, EstadoCopia, Jugador, Linea, Medida, Orden, Origen, Router},
-    red, rutas, sistema,
+    puente, red, rutas, sistema,
     tareas::{self, Reloj},
 };
 use std::{
@@ -286,8 +286,19 @@ fn seguir(n: u64, salida: impl Read + Send + 'static, tx: Sender<Suceso>, avisar
                 Ok(_) => {}
             }
             let texto = String::from_utf8_lossy(&bytes);
-            let texto = texto.trim_end_matches(['\n', '\r']);
-            if tx.send(Suceso::Linea(n, texto.to_string())).is_err() {
+            let mut texto = texto.trim_end_matches(['\n', '\r']).to_string();
+            if bytes.last() != Some(&b'\n') && bytes.len() as u64 == LINEA_MOTOR {
+                texto.push('…');
+                // El resto de una línea que no hay quien lea.
+                while bytes.last() != Some(&b'\n') {
+                    bytes.clear();
+                    match (&mut salida).take(LINEA_MOTOR).read_until(b'\n', &mut bytes) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+            if tx.send(Suceso::Linea(n, texto)).is_err() {
                 return;
             }
         }
@@ -356,7 +367,11 @@ impl Guardian {
             Suceso::Sale(id) => self.clientes.retain(|c| c.id != id),
             Suceso::Orden(id, orden) => {
                 if self.clientes.iter().any(|c| c.id == id) {
-                    self.orden(orden);
+                    if let Orden::Completar { n, texto } = orden {
+                        self.completar(id, n, &texto);
+                    } else {
+                        self.orden(orden);
+                    }
                 }
             }
             Suceso::Linea(n, texto) => {
@@ -428,6 +443,23 @@ impl Guardian {
         });
     }
 
+    /// Se lo pregunta al motor, que es quien sabe los comandos que hay, los de los plugins incluidos.
+    fn completar(&mut self, cliente: u64, n: u32, texto: &str) {
+        if self.estado.encendido() && !texto.contains(char::is_control) {
+            self.escribir(&format!("{} {cliente}-{n} {texto}", protocolo::COMPLETAR));
+        }
+    }
+
+    fn completado(&mut self, de: &str, desde: usize, opciones: Vec<String>) {
+        let Some((cliente, n)) = de.split_once('-') else { return };
+        let (Ok(cliente), Ok(n)) = (cliente.parse::<u64>(), n.parse()) else { return };
+        let Ok(texto) = serde_json::to_string(&Aviso::Completar { n, desde, opciones }) else { return };
+        if let Some(c) = self.clientes.iter().find(|c| c.id == cliente) {
+            // Si su cola está llena ya no le hace falta: habrá escrito más.
+            let _ = c.cola.try_send(format!("{texto}\n").into());
+        }
+    }
+
     fn poner_estado(&mut self, estado: Estado) {
         if self.estado != estado {
             self.estado = estado.clone();
@@ -460,7 +492,7 @@ impl Guardian {
 
     fn orden(&mut self, orden: Orden) {
         match orden {
-            Orden::Entrar { .. } => {}
+            Orden::Entrar { .. } | Orden::Completar { .. } => {}
             Orden::Encender => {
                 self.caidas.clear();
                 self.encender();
@@ -567,18 +599,27 @@ impl Guardian {
         let rendimiento = self.ajustes.rendimiento.clone();
         let reparto = equipo::reparto(&rendimiento, &self.equipo);
         let motor = motor::localizar(reparto.avx2).ok_or("El motor no está en este PC: hay que bajarlo primero.")?;
+        configuracion::preparar(&self.carpeta, motor.antiguo).map_err(|e| e.to_string())?;
         let mut configuracion = Configuracion::leer(&self.carpeta).map_err(|e| e.to_string())?;
         configuracion.comprobar()?;
-        let direccion = configuracion.direccion_java();
-        if let Some(direccion) = direccion
-            && !red::puerto_libre(direccion)
+        for (direccion, donde, udp) in
+            [(configuracion.direccion_java(), "Java", false), (configuracion.direccion_bedrock(), "Bedrock", true)]
         {
-            return Err(format!(
-                "El puerto {} ya lo usa otro programa (¿otro servidor encendido?). Cámbialo en Configuración → Java.",
-                direccion.port()
-            ));
+            if let Some(direccion) = direccion
+                && !(red::puerto_libre(direccion) && (!udp || red::puerto_udp_libre(direccion)))
+            {
+                return Err(format!(
+                    "El puerto {} ya lo usa otro programa (¿otro servidor encendido?). Cámbialo en Conexión → {donde}.",
+                    direccion.port()
+                ));
+            }
         }
+        let arranque = self.ajustes.arranque.clone();
         let mut orden = Command::new(&motor.ruta);
+        orden.args(&arranque.argumentos).envs(&arranque.variables);
+        if arranque.actualizar_mundo {
+            orden.arg("--force-upgrade");
+        }
         orden
             .current_dir(&self.carpeta)
             .env("MAJESTIC_GUARDIAN", "1")
@@ -587,6 +628,7 @@ impl Guardian {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        puente::preparar(&self.carpeta, &mut orden);
         sistema::preparar_motor(&mut orden, &rendimiento.fijar_a);
         let mut proceso = orden.spawn().map_err(|e| format!("El motor no abre: {e}"))?;
         let (Some(entrada), Some(salida), Some(errores)) =
@@ -611,6 +653,14 @@ impl Guardian {
             self.host(format!("{e}: sigue con la normal."));
         }
         self.motor = Some(Motor { n, proceso, entrada, abierto: Instant::now(), latido: None });
+        if arranque.actualizar_mundo {
+            // Solo una vez: con el mundo al día no haría nada más que tardar.
+            self.host("Se pone al día el mundo entero antes de abrir: puede tardar unos minutos.");
+            self.ajustes.arranque.actualizar_mundo = false;
+            if let Err(e) = self.ajustes.guardar(&self.carpeta) {
+                self.host(format!("No se han podido guardar los ajustes: {e}"));
+            }
+        }
         self.limite_apagado = None;
         self.luego = Luego::Nada;
         self.ultimo_error.clear();
@@ -650,6 +700,7 @@ impl Guardian {
                     }
                     self.empezar_copia();
                 }
+                Some(DelMotor::Completar { n, desde, opciones }) => self.completado(&n, desde, opciones),
                 None => {}
             }
             return;
@@ -664,7 +715,9 @@ impl Guardian {
                 .take(300)
                 .collect();
         }
-        self.linea(Origen::Motor, texto);
+        if !puente::es_ruido(&limpia) {
+            self.linea(Origen::Motor, texto);
+        }
     }
 
     fn medida(&mut self, mut medida: Medida) {
@@ -692,6 +745,9 @@ impl Guardian {
             self.reloj.poner(&self.ajustes.tareas, tareas::ahora());
             self.copia_hasta = Instant::now() + self.cada_copia();
             self.poner_router();
+            for comando in self.ajustes.arranque.comandos.clone() {
+                self.comando(&comando);
+            }
         }
     }
 
@@ -986,6 +1042,18 @@ mod tests {
         assert_eq!(sin_colores("\u{1b}[2m10:00\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m: ñ [x]"), "10:00 ERROR: ñ [x]");
         assert_eq!(sin_colores("\u{1b}"), "");
         assert_eq!(sin_colores("a\u{1b}[38;2;1;2;3mb"), "ab");
+    }
+
+    #[test]
+    fn de_una_linea_enorme_llega_el_principio_y_la_siguiente_entera() {
+        let mut salida = vec![b'a'; 3 * LINEA_MOTOR as usize + 5];
+        salida.extend_from_slice(b"\nhola\r\nsin fin");
+        let (tx, rx) = channel();
+        seguir(1, io::Cursor::new(salida), tx, false);
+        let lineas: Vec<String> =
+            rx.iter().map(|s| if let Suceso::Linea(_, l) = s { l } else { String::new() }).collect();
+        assert_eq!((lineas[0].len(), lineas[0].ends_with("a…")), (LINEA_MOTOR as usize + '…'.len_utf8(), true));
+        assert_eq!(lineas[1..], ["hola", "sin fin"]);
     }
 
     #[test]

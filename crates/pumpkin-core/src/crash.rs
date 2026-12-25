@@ -7,6 +7,7 @@ use std::{
     thread::{self, Thread},
 };
 
+use pumpkin_config::ENGINE_NAME;
 use pumpkin_util::text::{
     TextComponent,
     color::{Color, NamedColor},
@@ -108,7 +109,7 @@ impl CrashReport {
 
         error!(
             "{}",
-            TextComponent::text("Pumpkin has encountered a panic!")
+            TextComponent::text(format!("{ENGINE_NAME} has encountered a panic!"))
                 .color(RED)
                 .bold()
                 .to_pretty_console()
@@ -170,7 +171,7 @@ impl CrashReport {
     pub fn generate_file_content(&self) -> String {
         let mut output = String::new();
 
-        writeln_output!(&mut output, "====== Pumpkin Crash Report ======");
+        writeln_output!(&mut output, "====== {ENGINE_NAME} Crash Report ======");
         writeln_output!(&mut output);
         writeln_output!(&mut output, "Time: {}", self.utc_time);
         writeln_output!(
@@ -196,7 +197,7 @@ impl CrashReport {
 
         writeln_output!(
             &mut output,
-            "Pumpkin Version: {}",
+            "{ENGINE_NAME} Version: {}",
             Self::get_pumpkin_version()
         );
         writeln_output!(&mut output, "Minecraft Version: {}", CURRENT_MC_VERSION);

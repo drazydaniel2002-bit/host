@@ -42,6 +42,7 @@ pub use packet_limiter::PacketRateLimiter;
 pub mod management;
 mod proxy;
 pub mod query;
+mod tick_hold;
 
 #[derive(Deserialize, Debug)]
 pub struct GameProfile {
