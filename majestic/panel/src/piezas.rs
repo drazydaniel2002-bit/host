@@ -1,6 +1,7 @@
 //! Lo que se repite en todas las páginas: filas de ajustes, bloques, cajas de texto, grupos de opciones y datos.
 use crate::{campo::Campo, estilo::*};
 use gpui::{Div, ElementId, Entity, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
+use std::cell::Cell;
 
 /// Un bloque con su título: lo que va dentro lo ponen las llamadas que siguen.
 pub fn bloque(nombre: &str, ayuda: &str) -> Div {
@@ -123,11 +124,25 @@ pub fn solo_icono(dibujo: &str, id: impl Into<ElementId>, que: &'static str) -> 
         .cursor_pointer()
         .hover(|s| s.bg(ca(0xffffff, 0.09)))
         .child(icono(dibujo, 16., c(SUAVE)))
-        .tooltip(move |_, cx| cx.new(|_| Letrero(que.into())).into())
+        .map(|d| con_letrero(d, que))
+}
+
+thread_local! {
+    static TAPADO: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lo que se dibuja a partir de aquí queda detrás de un diálogo, o ya no.
+pub fn tapar(tapado: bool) {
+    TAPADO.set(tapado);
+}
+
+/// Dice `que` al dejar el ratón encima. Detrás de un diálogo no: el letrero saldría pintado sobre él.
+pub fn con_letrero(d: Stateful<Div>, que: &'static str) -> Stateful<Div> {
+    d.when(!TAPADO.get(), |d| d.tooltip(move |_, cx| cx.new(|_| Letrero(que.into())).into()))
 }
 
 /// Lo que sale al dejar el ratón encima de algo.
-pub struct Letrero(pub SharedString);
+struct Letrero(SharedString);
 
 impl Render for Letrero {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {

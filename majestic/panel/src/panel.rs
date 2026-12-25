@@ -4,6 +4,7 @@ use crate::{
     campo::{Campo, Suceso as DeCampo},
     estilo::*,
     paginas::{self, consola::Consola},
+    piezas::tapar,
     ventana,
     vivo::{Que, Suceso, Vivo},
 };
@@ -726,6 +727,8 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tapar(self.pregunta.is_some());
+        let lateral = self.lateral(cx);
         let contenido: AnyElement = if self.servidor().is_none() {
             self.bienvenida(cx).into_any_element()
         } else {
@@ -733,6 +736,7 @@ impl Render for Panel {
             let pagina = self.dibujar_pagina(window, cx);
             div().flex().flex_col().flex_1().min_h_0().child(cabecera).child(pagina).into_any_element()
         };
+        tapar(false);
         let pregunta = self.dibujar_pregunta(window, cx);
         div()
             .relative()
@@ -741,7 +745,7 @@ impl Render for Panel {
             .bg(c(FONDO))
             .font_family(LETRA)
             .text_color(c(TINTA))
-            .child(self.lateral(cx))
+            .child(lateral)
             .child(
                 div()
                     .flex()

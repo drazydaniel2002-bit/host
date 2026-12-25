@@ -172,7 +172,7 @@ impl Panel {
                     .items_center()
                     .gap(px(6.))
                     .child(if vivo {
-                        apagado(volver).tooltip(|_, cx| cx.new(|_| Letrero("Apaga antes el servidor".into())).into())
+                        con_letrero(apagado(volver), "Apaga antes el servidor")
                     } else {
                         volver.on_click(cx.listener(move |yo, _: &ClickEvent, _, cx| {
                             yo.pregunta = Some(Pregunta::Restaurar(restaurar.clone()));
