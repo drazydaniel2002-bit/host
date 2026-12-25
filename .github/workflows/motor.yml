@@ -11,6 +11,7 @@ on:
       - 'tools/majestic-banco/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'majestic/ci/compilar-pgo.sh'
       - '.github/workflows/motor.yml'
   workflow_dispatch:
 
@@ -31,13 +32,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nombre: windows-x64, os: windows-latest, exe: .exe, banderas: '-C target-feature=+crt-static' }
-          - { nombre: windows-x64-v3, os: windows-latest, exe: .exe, banderas: '-C target-feature=+crt-static -C target-cpu=x86-64-v3' }
+          - { nombre: windows-x64, os: windows-latest, destino: x86_64-pc-windows-msvc, exe: .exe, banderas: '-C target-feature=+crt-static' }
+          - { nombre: windows-x64-v3, os: windows-latest, destino: x86_64-pc-windows-msvc, exe: .exe, banderas: '-C target-feature=+crt-static -C target-cpu=x86-64-v3' }
           # El Linux más viejo que hay, para que valga en los demás.
-          - { nombre: linux-x64, os: ubuntu-22.04, exe: '', banderas: '' }
-          - { nombre: linux-x64-v3, os: ubuntu-22.04, exe: '', banderas: '-C target-cpu=x86-64-v3' }
+          - { nombre: linux-x64, os: ubuntu-22.04, destino: x86_64-unknown-linux-gnu, exe: '', banderas: '' }
+          - { nombre: linux-x64-v3, os: ubuntu-22.04, destino: x86_64-unknown-linux-gnu, exe: '', banderas: '-C target-cpu=x86-64-v3' }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 200
     defaults:
       run:
         shell: bash
@@ -51,21 +52,17 @@ jobs:
           persist-credentials: false
       - name: Rust estable
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component llvm-tools
           rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: motor-${{ matrix.nombre }}
-      - name: Compilar el motor
-        run: cargo build --release --locked -p pumpkin
-      - name: Compilar el banco de pruebas
-        run: cargo build --locked -p majestic-banco
-        env:
-          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      - name: Compilar el motor, verlo jugar y volverlo a compilar
+        run: bash majestic/ci/compilar-pgo.sh "${{ matrix.destino }}"
       - name: Preparar el archivo
         run: |
           mkdir -p dist
-          cp "target/release/pumpkin${{ matrix.exe }}" "dist/$SALIDA"
+          cp "target/${{ matrix.destino }}/release/pumpkin${{ matrix.exe }}" "dist/$SALIDA"
           ls -l dist
           if [[ -n "${{ matrix.exe }}" ]] && grep -aqi 'vcruntime140' "dist/$SALIDA"; then
             echo "::error::pide el redistribuible de Visual C++"; exit 1

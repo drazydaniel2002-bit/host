@@ -37,7 +37,7 @@ fn ticket_ring(radius: u8) -> impl Iterator<Item = (i32, i32)> {
 impl ChunkLoading {
     // pub const FULL_CHUNK_LEVEL: i8 = 33;
     pub const FULL_CHUNK_LEVEL: i8 = 43;
-    pub const MAX_LEVEL: i8 = 49; // level 49 will be unloaded.
+    pub const MAX_LEVEL: i8 = 48; // level 48 will be unloaded.
     fn debug_check_error(&self) -> bool {
         let mut temp = ChunkLevel::default();
         for (ticket_pos, levels) in &self.ticket {
@@ -465,7 +465,9 @@ fn large_view_tickets_restore_overlapping_levels_on_removal() {
     loading.remove_ticket(first, level);
     assert!(!loading.pos_level.contains_key(&first));
     assert_eq!(
-        loading.pos_level.get(&ChunkPos::new(60, 0)),
+        loading
+            .pos_level
+            .get(&ChunkPos::new(65 - StagedChunkEnum::FULL_RADIUS, 0)),
         Some(&(ChunkLoading::MAX_LEVEL - 1))
     );
     loading.remove_ticket(second, level);

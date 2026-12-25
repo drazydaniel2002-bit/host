@@ -6,7 +6,7 @@ name: panel
 on:
   push:
     branches: [main, 'claude/**']
-    paths: ['majestic/**', '.github/workflows/panel.yml']
+    paths: ['majestic/**', '!majestic/docs/**', '!majestic/*.md', '!majestic/ci/compilar-pgo.sh', '.github/workflows/panel.yml']
   workflow_dispatch:
 
 permissions:

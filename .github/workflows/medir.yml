@@ -32,13 +32,12 @@ jobs:
         include:
           - { sistema: linux, nombre: pumpkin, pumpkin: true }
           - { sistema: linux, nombre: majestic }
-          - { sistema: linux, nombre: mimalloc, opciones: --features mimalloc }
-          - { sistema: linux, nombre: v3, banderas: -C target-cpu=x86-64-v3 }
+          - { sistema: linux, nombre: pgo, pgo: true }
           - { sistema: linux, nombre: v3-pgo, banderas: -C target-cpu=x86-64-v3, pgo: true }
-          # El asignador de memoria de Windows es otro: lo de Linux no dice si aquí conviene cambiarlo.
           - { sistema: windows, nombre: pumpkin, pumpkin: true, banderas: -C target-feature=+crt-static }
           - { sistema: windows, nombre: majestic, banderas: -C target-feature=+crt-static }
-          - { sistema: windows, nombre: mimalloc, opciones: --features mimalloc, banderas: -C target-feature=+crt-static }
+          - { sistema: windows, nombre: pgo, banderas: -C target-feature=+crt-static, pgo: true }
+          - { sistema: windows, nombre: v3-pgo, banderas: '-C target-feature=+crt-static -C target-cpu=x86-64-v3', pgo: true }
     runs-on: ${{ matrix.sistema == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     env:
@@ -50,20 +49,15 @@ jobs:
           persist-credentials: false
           ref: ${{ matrix.pumpkin && inputs.pumpkin || github.sha }}
       - run: rustup toolchain install stable --profile minimal --component llvm-tools
-      - name: Compilarlo para aprender y ponerlo a jugar
-        if: matrix.pgo
-        run: |
-          cargo build --locked -p majestic-banco
-          RUSTFLAGS="${{ matrix.banderas }} -Cprofile-generate=$RUNNER_TEMP/pgo" \
-            cargo build --release --locked --target "$DESTINO" --target-dir "$RUNNER_TEMP/aprende" -p pumpkin
-          target/debug/majestic-banco --motor "$RUNNER_TEMP/aprende/$DESTINO/release/pumpkin" --jugadores 6 --segundos 40 | tail -1
-          "$(rustc --print sysroot)/lib/rustlib/$DESTINO/bin/llvm-profdata" merge -o "$RUNNER_TEMP/pgo.profdata" "$RUNNER_TEMP/pgo"
-          rm -rf "$RUNNER_TEMP/aprende"
       - name: Compilar
+        env:
+          RUSTFLAGS: ${{ matrix.banderas }}
         run: |
-          pgo="${{ matrix.pgo && '-Cprofile-use=' || '' }}"
-          RUSTFLAGS="${{ matrix.banderas }}${pgo:+ $pgo$RUNNER_TEMP/pgo.profdata}" \
+          if [[ -n "${{ matrix.pgo }}" ]]; then
+            bash majestic/ci/compilar-pgo.sh "$DESTINO"
+          else
             cargo build --release --locked --target "$DESTINO" -p pumpkin ${{ matrix.opciones }}
+          fi
           mkdir dist && cp "target/$DESTINO/release/pumpkin$EXE" "dist/motor-${{ matrix.nombre }}$EXE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -106,9 +100,9 @@ jobs:
           if [[ -r /proc/cpuinfo ]]; then grep -m1 'model name' /proc/cpuinfo | tee -a tabla.md; fi
           echo | tee -a tabla.md
           motores=()
-          for n in pumpkin majestic mimalloc v3 v3-pgo; do
+          for n in pumpkin majestic mimalloc v3 pgo v3-pgo; do
             if [[ -f motores/motor-$n$EXE ]]; then motores+=("$n=motores/motor-$n$EXE"); fi
           done
-          "$PY" tools/majestic-banco/comparar.py "target/debug/majestic-banco$EXE" --escenas arranque,explorar,criaturas \
+          "$PY" tools/majestic-banco/comparar.py "target/debug/majestic-banco$EXE" --escenas arranque,terreno,explorar,criaturas \
             --segundos 20 --vueltas "${{ inputs.vueltas }}" "${motores[@]}" | tee -a tabla.md
           cat tabla.md >> "$GITHUB_STEP_SUMMARY"

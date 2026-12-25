@@ -36,6 +36,10 @@ members = [
 # [workspace.lints.rust]
 # missing_docs = "warn"
 
+[workspace.lints.rust]
+# Majestic Host: majestic/ci/compilar-pgo.sh
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(majestic_pgo)'] }
+
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"

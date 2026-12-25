@@ -18,7 +18,10 @@ pub fn generate_single_chunk(
         chunk_x,
         chunk_z,
         target_stage,
-        target_stage.get_direct_radius(),
+        // Decoration and light, on the way to the later stages, reach one chunk out.
+        i32::from(
+            target_stage >= StagedChunkEnum::Features || target_stage == StagedChunkEnum::Surface,
+        ),
     )
 }
 

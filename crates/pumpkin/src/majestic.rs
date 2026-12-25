@@ -47,6 +47,23 @@ pub fn fine_timer() {
 #[cfg(not(windows))]
 pub const fn fine_timer() {}
 
+/// En la compilación que aprende para PGO, escribe lo aprendido. LLVM lo deja para el final del programa, pero en Windows
+/// `exit` cierra el proceso sin pasar por ahí.
+#[cfg(majestic_pgo)]
+pub fn save_profile() {
+    unsafe extern "C" {
+        fn __llvm_profile_dump() -> std::ffi::c_int;
+    }
+    // SAFETY: es de la biblioteca que Rust enlaza con `-Cprofile-generate`; no recibe nada y lleva su propio cerrojo.
+    let mal = unsafe { __llvm_profile_dump() } != 0;
+    if mal {
+        warn!("No se ha podido guardar lo aprendido para PGO");
+    }
+}
+
+#[cfg(not(majestic_pgo))]
+pub const fn save_profile() {}
+
 pub fn abrir(server: &Arc<Server>) {
     let (tx, rx) = channel(64);
     // Leer la entrada bloquea: va en un hilo suyo, que se queda ahí al apagar.

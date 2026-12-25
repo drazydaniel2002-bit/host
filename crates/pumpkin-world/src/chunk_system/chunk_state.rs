@@ -108,15 +108,15 @@ impl StagedChunkEnum {
         if level <= 43 {
             Self::Full
         } else if level <= 44 {
-            Self::Spawn
-        } else if level <= 45 {
             Self::Lighting
-        } else if level <= 46 {
+        } else if level <= 45 {
             Self::Features
-        } else if level <= 47 {
+        } else if level <= 46 {
             Self::Carvers
-        } else if level <= 48 {
-            Self::Surface
+        } else if level <= 47 {
+            // Surface, one ring in, only reads biomes from here. Asking for terrain would
+            // carve a whole ring of chunks nobody uses.
+            Self::Biomes
         } else {
             Self::None
         }
@@ -126,18 +126,17 @@ impl StagedChunkEnum {
     pub const COUNT: usize = Self::Full as usize + 1;
     pub const FULL_DEPENDENCIES: &'static [Self] = &[
         Self::Full,
-        Self::Spawn,
         Self::Lighting,
         Self::Features,
         Self::Carvers,
         Self::Biomes,
     ];
-    pub const FULL_RADIUS: i32 = 5;
+    pub const FULL_RADIUS: i32 = 4;
     #[must_use]
     pub const fn get_direct_radius(self) -> i32 {
         // self exclude
         match self {
-            Self::Surface | Self::Features | Self::Lighting | Self::Spawn | Self::Full => 1,
+            Self::Surface | Self::Features | Self::Lighting | Self::Spawn => 1,
             _ => 0,
         }
     }
@@ -180,7 +179,9 @@ impl StagedChunkEnum {
             Self::Features => &[Self::Carvers, Self::Carvers],
             Self::Lighting => &[Self::Features, Self::Features],
             Self::Spawn => &[Self::Lighting, Self::Lighting],
-            Self::Full => &[Self::Spawn, Self::Spawn],
+            // Spawn already waits for the light of the eight neighbours, the last step that
+            // writes into this chunk, so finishing it needs nothing else from them.
+            Self::Full => &[Self::Spawn],
             _ => panic!(),
         }
     }

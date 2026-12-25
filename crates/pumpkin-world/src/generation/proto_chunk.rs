@@ -57,6 +57,7 @@ use crate::generation::structure::structures::{
     HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
     create_chunk_random,
 };
+use crate::generation::surface::program::SurfacePrograms;
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::lighting::engine::{BlockLightProvider, SkyLightProvider, proto_light};
 use crate::lighting::section_flags::SectionMask;
@@ -1674,6 +1675,7 @@ impl ProtoChunk {
             let block_z = volume.block_z(z);
             for x in 0..volume.size_x {
                 let block_x = volume.block_x(x);
+                let mut buried = false;
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
@@ -1687,12 +1689,43 @@ impl ProtoChunk {
                         )
                         .unwrap_or(generator.default_block);
                     // Noise is the first stage to place blocks, so air is already there.
-                    if block_state.id != BlockStateId::AIR {
+                    if block_state.id == BlockStateId::AIR {
+                        continue;
+                    }
+                    if buried {
+                        self.bury_block(block_x, block_y, block_z, block_state);
+                    } else {
                         self.set_block_state(block_x, block_y, block_z, block_state);
+                        buried = self.is_buried(block_x, block_y, block_z);
                     }
                 }
             }
         }
+    }
+
+    /// Whether no block from here down can change the heightmaps of the column any more, nor
+    /// anything else but the block itself.
+    fn is_buried(&self, x: i32, y: i32, z: i32) -> bool {
+        let column = Self::local_position_to_height_map_index(x & 15, z & 15);
+        y <= i32::from(
+            self.flat_ocean_floor_height_map[column]
+                .min(self.flat_motion_blocking_no_leaves_height_map[column]),
+        ) && self.feature_writes.is_none()
+            && self.pending_block_entities.is_empty()
+    }
+
+    /// `set_block_state` for the blocks under one that `is_buried`.
+    #[inline]
+    fn bury_block(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
+        let local_y = y - i32::from(self.bottom_y());
+        if local_y < 0 {
+            return;
+        }
+        if block_state.luminance > 0 {
+            self.emitter_sections.set((local_y >> 4) as usize);
+        }
+        self.flat_block_map[Self::local_pos_to_block_index(x & 15, local_y, z & 15)] =
+            block_state.id;
     }
 
     pub fn spawn_mobs<T: GenerationCache>(cache: &mut T, block_registry: &dyn WorldPortalExt) {
@@ -1827,6 +1860,16 @@ impl ProtoChunk {
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
         let check_column_biome = has_eroded_badlands || has_frozen_ocean;
+        let mut programs = SurfacePrograms::new(
+            generator.surface_rule,
+            surface_biomes,
+            i16::from(context.min_y),
+            context.height,
+        );
+        /// Debug builds, and with them the tests, compare every block with the whole rules.
+        const CHECK: bool = cfg!(debug_assertions);
+        let filler = generator.default_block;
+        let filler_is_solid = !filler.is_air() && !filler.is_liquid();
 
         for local_x in 0..16 {
             for local_z in 0..16 {
@@ -1865,6 +1908,12 @@ impl ProtoChunk {
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
+                let mut band = programs.top();
+                let surface_min_y = if programs.reads_surface {
+                    estimate_surface_height(&mut context, surface_height_estimate_sampler)
+                } else {
+                    i32::MIN
+                };
                 for y in (min_y as i32..=top_block).rev() {
                     let pos = Vector3::new(x, y, z);
                     let state_id = self.get_block_state(&pos);
@@ -1873,19 +1922,28 @@ impl ProtoChunk {
                         fluid_height = i32::MIN;
                         continue;
                     }
-                    let state = state_id.to_state();
-                    if state.is_air() {
-                        stone_depth_above = 0;
-                        fluid_height = i32::MIN;
-                        continue;
-                    }
-                    if state.is_liquid() {
-                        if fluid_height == i32::MIN {
-                            fluid_height = y + 1;
+                    if !filler_is_solid || state_id != filler.id {
+                        let state = state_id.to_state();
+                        if state.is_air() {
+                            stone_depth_above = 0;
+                            fluid_height = i32::MIN;
+                            continue;
                         }
+                        if state.is_liquid() {
+                            if fluid_height == i32::MIN {
+                                fluid_height = y + 1;
+                            }
+                            continue;
+                        }
+                    }
+
+                    stone_depth_above += 1;
+                    band = programs.descend(band, y);
+                    let program = programs.get(band, y >= surface_min_y);
+                    if program.is_empty() && !CHECK {
                         continue;
                     }
-                    if min >= y {
+                    if (program.reads_depth_below || CHECK) && min >= y {
                         min = WAY_BELOW_MIN_Y;
 
                         for search_y in (min_y as i32..y).rev() {
@@ -1903,16 +1961,20 @@ impl ProtoChunk {
                         }
                     }
 
-                    stone_depth_above += 1;
-                    let stone_depth_below = y - min + 1;
+                    let stone_depth_below = y.wrapping_sub(min).wrapping_add(1);
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
-                    let new_state = try_apply_material_rule(
-                        generator.surface_rule,
-                        self,
-                        &mut context,
-                        surface_height_estimate_sampler,
-                    );
+                    let new_state =
+                        program.run(self, &mut context, surface_height_estimate_sampler);
+                    if CHECK {
+                        let whole = try_apply_material_rule(
+                            generator.surface_rule,
+                            self,
+                            &mut context,
+                            surface_height_estimate_sampler,
+                        );
+                        assert_eq!(new_state.map(|s| s.id), whole.map(|s| s.id), "at {pos:?}");
+                    }
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);

@@ -2,7 +2,7 @@
 //! dice cuánto tarda en arrancar, cuánta memoria y procesador usa, cuánto terreno saca y cuánto dura cada tick.
 //!
 //! ```bash
-//! cargo run --release -p majestic-banco -- --motor target/release/majestic-motor --escenas arranque,explorar,criaturas
+//! cargo run --release -p majestic-banco -- --motor target/release/majestic-motor --escenas arranque,terreno,criaturas
 //! ```
 //!
 //! Para comparar dos motores, hay que alternarlos varias veces en el mismo PC (`tools/majestic-banco/comparar.py`): entre una
@@ -39,8 +39,8 @@ struct Opciones {
     /// No mide nada: mete a los jugadores en un servidor ya encendido que admita cuentas sin comprar, a pasear.
     #[arg(long, value_name = "IP:PUERTO")]
     visitar: Option<SocketAddr>,
-    /// `arranque`, `explorar` o `criaturas`, separadas por comas.
-    #[arg(long, default_value = "arranque,explorar,criaturas")]
+    /// `arranque`, `terreno`, `explorar` o `criaturas`, separadas por comas.
+    #[arg(long, default_value = "arranque,terreno,explorar,criaturas")]
     escenas: String,
     #[arg(long, default_value_t = 6)]
     jugadores: usize,
@@ -49,8 +49,11 @@ struct Opciones {
     segundos: u64,
     #[arg(long, default_value_t = 10)]
     vista: u8,
-    /// Bloques por segundo de cada jugador al explorar.
-    #[arg(long, default_value_t = 40.0)]
+    /// La distancia de visión en `terreno`: el tamaño del trozo de mundo que se genera.
+    #[arg(long, default_value_t = 20)]
+    vista_terreno: u8,
+    /// Bloques por segundo de cada jugador al explorar: 20 es volar en creativo, 33 élitros con cohetes.
+    #[arg(long, default_value_t = 20.0)]
     velocidad: f64,
     #[arg(long, default_value_t = 600)]
     criaturas: usize,
@@ -109,7 +112,7 @@ fn leer_ms(linea: &str, que: &str) -> Option<f64> {
 }
 
 impl Motor {
-    fn abrir(o: &Opciones) -> Result<Self, String> {
+    fn abrir(o: &Opciones, vista: u8) -> Result<Self, String> {
         let carpeta = tempfile::tempdir().map_err(|e| e.to_string())?;
         let puerto = TcpListener::bind("127.0.0.1:0")
             .and_then(|e| e.local_addr())
@@ -117,7 +120,7 @@ impl Motor {
             .port();
         fs::write(
             carpeta.path().join("pumpkin.toml"),
-            configuracion(puerto, o.vista),
+            configuracion(puerto, vista),
         )
         .map_err(|e| e.to_string())?;
         let motor = o.motor.canonicalize().map_err(|e| e.to_string())?;
@@ -229,6 +232,35 @@ impl Motor {
         datos
     }
 
+    /// Espera a que lleguen todos los chunks que se ven sin moverse: es siempre el mismo trabajo, y lo que cambia es
+    /// cuánto tarda y cuánto procesador cuesta.
+    async fn llenar(&mut self, cuentas: &bot::Cuentas) -> Result<Map<String, Value>, String> {
+        const SILENCIO: Duration = Duration::from_secs(2);
+        let (_, cpu_antes) = self.gasto();
+        let desde = Instant::now();
+        let (mut chunks, mut llego, mut cpu, mut memoria) = (0, desde, cpu_antes, 0.0f64);
+        while chunks == 0 || llego.elapsed() < SILENCIO {
+            if desde.elapsed() > Duration::from_secs(180) {
+                return Err(format!("no acaba: {chunks} chunks en 3 minutos"));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let ahora = cuentas.chunks.load(Relaxed);
+            if ahora != chunks {
+                let gasto = self.gasto();
+                (chunks, llego, cpu) = (ahora, Instant::now(), gasto.1);
+                memoria = memoria.max(gasto.0);
+            }
+        }
+        let tiempo = (llego - desde).as_secs_f64();
+        let mut datos = Map::new();
+        datos.insert("chunks".into(), json!(chunks));
+        datos.insert("segundos".into(), redondo(tiempo));
+        datos.insert("chunks_por_segundo".into(), redondo(chunks as f64 / tiempo));
+        datos.insert("cpu_s".into(), redondo(cpu - cpu_antes));
+        datos.insert("memoria_mb".into(), redondo(memoria));
+        Ok(datos)
+    }
+
     fn cerrar(mut self) -> Result<f64, String> {
         let desde = Instant::now();
         self.mandar("stop");
@@ -260,7 +292,12 @@ fn redondo(valor: f64) -> Value {
 }
 
 async fn escena(o: &Opciones, nombre: &str) -> Result<Map<String, Value>, String> {
-    let mut motor = Motor::abrir(o)?;
+    let vista = if nombre == "terreno" {
+        o.vista_terreno
+    } else {
+        o.vista
+    };
+    let mut motor = Motor::abrir(o, vista)?;
     let arranque = motor.arranque.as_secs_f64();
     let cuentas = Arc::new(bot::Cuentas::default());
     let vivo = Arc::new(AtomicBool::new(true));
@@ -268,6 +305,16 @@ async fn escena(o: &Opciones, nombre: &str) -> Result<Map<String, Value>, String
         "arranque" => {
             tokio::time::sleep(Duration::from_secs(5)).await;
             motor.medir(10).await
+        }
+        "terreno" => {
+            let bot = bot::Bot::entrar(motor.direccion, "Bot0", vista)
+                .await?
+                .jugar(0.0, 0.0, cuentas.clone(), vivo.clone());
+            let mut datos = motor.llenar(&cuentas).await?;
+            datos.insert("bots_caidos".into(), json!(cuentas.caidos.load(Relaxed)));
+            vivo.store(false, Relaxed);
+            let _ = bot.await;
+            datos
         }
         "explorar" | "criaturas" => {
             let explora = nombre == "explorar";

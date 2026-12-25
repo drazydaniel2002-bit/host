@@ -246,11 +246,15 @@ impl Bot {
         };
         let volar = async {
             let (dz, dx) = (rumbo * std::f64::consts::TAU).sin_cos();
-            let paso = velocidad / 20.0;
+            // Se avanza lo que toca por el tiempo que ha pasado, no por paso: en Windows el reloj de 50 ms va a 47 o
+            // a 62 según quién más haya pedido precisión, y a más velocidad, otro trabajo para el servidor.
+            let mut antes = tokio::time::Instant::now();
             let mut reloj = tokio::time::interval(Duration::from_millis(50));
             reloj.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             while vivo.load(Relaxed) {
-                reloj.tick().await;
+                let ahora = reloj.tick().await;
+                let paso = velocidad * ahora.duration_since(antes).as_secs_f64();
+                antes = ahora;
                 let position = {
                     let mut aqui = aqui.lock().unwrap_or_else(PoisonError::into_inner);
                     aqui.x += dx * paso;

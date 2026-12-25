@@ -264,6 +264,7 @@ pub async fn run(options: DedicatedServerOptions) {
             .to_pretty_console()
     );
 
+    majestic::save_profile();
     exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
 }
 

@@ -28,6 +28,7 @@ use super::{
     },
 };
 
+pub mod program;
 pub mod rule;
 pub mod terrain;
 
@@ -67,8 +68,16 @@ pub struct MaterialRuleContext<'a> {
     /// Building one is expensive and only depends on `random_deriver`, so they are
     /// reused for the lifetime of the context. Surface rules reference very few
     /// distinct noises, so a linear scan beats hashing here.
-    noise_threshold_samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+    noise_threshold_samplers: Vec<ThresholdNoise>,
     pub vein_context: Option<&'a mut VeinContext<'a>>,
+}
+
+struct ThresholdNoise {
+    id: usize,
+    sampler: DoublePerlinNoiseSampler,
+    /// The noise has no height: every block of a column gets the same value.
+    column: i64,
+    value: f64,
 }
 
 pub struct VeinContext<'a> {
@@ -480,7 +489,7 @@ pub fn test_noise_threshold(
     let cached = context
         .noise_threshold_samplers
         .iter()
-        .position(|(id, _)| *id == condition.noise.id);
+        .position(|noise| noise.id == condition.noise.id);
     let index = cached.unwrap_or_else(|| {
         let sampler = DoublePerlinNoiseBuilder::get_noise_sampler(
             context.random_deriver,
@@ -488,16 +497,24 @@ pub fn test_noise_threshold(
             context.world_seed,
             &condition.noise,
         );
-        context
-            .noise_threshold_samplers
-            .push((condition.noise.id, sampler));
+        context.noise_threshold_samplers.push(ThresholdNoise {
+            id: condition.noise.id,
+            sampler,
+            column: i64::MAX,
+            value: 0.0,
+        });
         context.noise_threshold_samplers.len() - 1
     });
-    let value = f64::from(context.noise_threshold_samplers[index].1.sample(
-        context.block_pos_x as f64,
-        0.0,
-        context.block_pos_z as f64,
-    ));
+    let noise = &mut context.noise_threshold_samplers[index];
+    if noise.column != context.unique_horizontal_pos_value {
+        noise.column = context.unique_horizontal_pos_value;
+        noise.value = f64::from(noise.sampler.sample(
+            context.block_pos_x as f64,
+            0.0,
+            context.block_pos_z as f64,
+        ));
+    }
+    let value = noise.value;
     value >= condition.min_threshold && value <= condition.max_threshold
 }
 

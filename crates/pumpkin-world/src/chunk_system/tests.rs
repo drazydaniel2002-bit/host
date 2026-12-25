@@ -485,7 +485,7 @@ fn center_chunk_pyramid_prioritized_ahead_of_outer_rings() {
     let pyramid_edge_empty = GenerationSchedule::calc_priority(
         &last_level,
         &high_priority,
-        ChunkPos::new(5, 5),
+        ChunkPos::new(4, 4),
         StagedChunkEnum::Empty,
     );
     let ring1_full = GenerationSchedule::calc_priority(
@@ -513,5 +513,44 @@ fn center_chunk_pyramid_prioritized_ahead_of_outer_rings() {
     assert!(
         ring1_full < outer_ring_empty,
         "Inner ring Full chunks must not be preempted by outer-ring Empty tasks"
+    );
+}
+
+// Tickets ask for whole rings around a chunk. A ring that asks for more than the chunk needs
+// generates terrain nobody sees; one that asks for less leaves the chunk waiting for a task.
+#[test]
+fn rings_ask_for_exactly_what_a_full_chunk_needs() {
+    let mut needed: HashMap<ChunkPos, StagedChunkEnum> = HashMap::new();
+    let mut pending = vec![(ChunkPos::new(0, 0), StagedChunkEnum::Full)];
+    while let Some((pos, stage)) = pending.pop() {
+        let known = needed.entry(pos).or_insert(StagedChunkEnum::None);
+        if *known >= stage {
+            continue;
+        }
+        *known = stage;
+        for stage in (StagedChunkEnum::Biomes as u8..=stage as u8).map(StagedChunkEnum::from) {
+            let radius = stage.get_direct_radius();
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    let ring = dx.abs().max(dz.abs()) as usize;
+                    if ring > 0 {
+                        pending.push((pos.add_raw(dx, dz), stage.get_direct_dependencies()[ring]));
+                    }
+                }
+            }
+        }
+    }
+
+    let reach = needed.keys().map(|pos| pos.x).max().unwrap();
+    assert_eq!(reach, StagedChunkEnum::FULL_RADIUS);
+    for (pos, stage) in needed {
+        let ring = pos.x.abs().max(pos.y.abs());
+        let level = ChunkLoading::FULL_CHUNK_LEVEL + ring as i8;
+        assert_eq!(StagedChunkEnum::level_to_stage(level), stage, "ring {ring}");
+        assert_eq!(StagedChunkEnum::FULL_DEPENDENCIES[ring as usize], stage);
+    }
+    assert_eq!(
+        ChunkLoading::MAX_LEVEL,
+        ChunkLoading::FULL_CHUNK_LEVEL + reach as i8 + 1
     );
 }

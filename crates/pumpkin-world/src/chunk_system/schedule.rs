@@ -254,16 +254,15 @@ impl GenerationSchedule {
         stage: StagedChunkEnum,
     ) -> TaskPriority {
         let stage_radius = match stage {
-            StagedChunkEnum::Full => 0,
-            StagedChunkEnum::Spawn => 1,
-            StagedChunkEnum::Lighting => 2,
-            StagedChunkEnum::Features => 3,
+            StagedChunkEnum::Full | StagedChunkEnum::Spawn => 0,
+            StagedChunkEnum::Lighting => 1,
+            StagedChunkEnum::Features => 2,
             StagedChunkEnum::Carvers
             | StagedChunkEnum::Surface
             | StagedChunkEnum::Noise
             | StagedChunkEnum::StructureReferences
-            | StagedChunkEnum::StructureStart => 4,
-            StagedChunkEnum::Biomes | StagedChunkEnum::Empty | StagedChunkEnum::None => 5,
+            | StagedChunkEnum::StructureStart => 3,
+            StagedChunkEnum::Biomes | StagedChunkEnum::Empty | StagedChunkEnum::None => 4,
         };
         let rev_stage = u8::MAX - (stage as u8);
         let base_level = *last_level.get(&pos).unwrap_or(&ChunkLoading::MAX_LEVEL);

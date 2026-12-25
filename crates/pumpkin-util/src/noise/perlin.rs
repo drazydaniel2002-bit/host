@@ -1,5 +1,5 @@
 use crate::{
-    math::{floor_to_i32, lerp3},
+    math::{floor_to_i32, lerp, lerp3},
     random::{RandomDeriverImpl, RandomImpl},
 };
 
@@ -277,6 +277,205 @@ impl PerlinNoise {
     }
 }
 
+/// Where a coordinate falls between two lattice points.
+#[derive(Clone, Copy)]
+struct Place {
+    floor: i32,
+    relative: f32,
+    alpha: f32,
+}
+
+impl Place {
+    const START: Self = Self {
+        floor: 0,
+        relative: 0.0,
+        alpha: 0.0,
+    };
+
+    #[inline]
+    fn of(coordinate: f64) -> Self {
+        let floor = floor_to_i32(coordinate);
+        let relative = (coordinate - f64::from(floor)) as f32;
+        Self {
+            floor,
+            relative,
+            alpha: smoothstep(relative),
+        }
+    }
+}
+
+/// `x * gradient.x + z * gradient.z` and `gradient.y` for the sixteen gradients, seen from one
+/// vertical edge of the cell: the part of the dot product that a whole column shares.
+type Edge = [[f32; 2]; 16];
+
+impl PerlinNoise {
+    fn edge(relative_x: f32, relative_z: f32) -> Edge {
+        GRADIENTS.map(|g| [grad_dot_xz(&g, relative_x, relative_z), g[1]])
+    }
+
+    #[inline]
+    fn hash(&self, value: u8) -> u8 {
+        self.perms[value as usize]
+    }
+
+    /// Adds this noise to every column of the volume. `height` places a block height; it runs once
+    /// per height, not once per block, and columns only do what depends on `x` and `z`.
+    #[inline]
+    fn add_columns(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        height: impl Fn(i32) -> Place,
+    ) {
+        // The heights live on the stack, in batches: maps ask for one, blended noise for 49 and
+        // a column of blocks for 384.
+        if volume.size_y <= 4 {
+            self.add_batches::<4>(buffer, volume, xz_scale, amplitude, height);
+        } else {
+            self.add_batches::<128>(buffer, volume, xz_scale, amplitude, height);
+        }
+    }
+
+    fn add_batches<const BATCH: usize>(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        height: impl Fn(i32) -> Place,
+    ) {
+        for start in (0..volume.size_y).step_by(BATCH) {
+            let mut heights = [Place::START; BATCH];
+            let heights = &mut heights[..(volume.size_y - start).min(BATCH)];
+            let mut cells = 0;
+            let mut last = None;
+            for (index, place) in heights.iter_mut().enumerate() {
+                *place = height(volume.block_y(start + index));
+                if last != Some(place.floor) {
+                    last = Some(place.floor);
+                    cells += 1;
+                }
+            }
+            for index_x in 0..volume.size_x {
+                let x =
+                    Place::of(wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x);
+                let columns = (0..volume.size_z).map(|index_z| {
+                    let z = Place::of(
+                        wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z,
+                    );
+                    (volume.index_unchecked(index_x, start, index_z), z)
+                });
+                // The tables of `add_crossing` pay off when a column goes through many cells.
+                if cells >= 8 && heights.len() < cells * 4 {
+                    self.add_crossing::<BATCH>(buffer, columns, x, heights, amplitude);
+                } else {
+                    self.add_inside(buffer, columns, x, heights, amplitude);
+                }
+            }
+        }
+    }
+
+    /// For columns that enter a new cell at nearly every height.
+    fn add_crossing<const BATCH: usize>(
+        &self,
+        buffer: &mut [f32],
+        columns: impl Iterator<Item = (usize, Place)>,
+        x: Place,
+        heights: &[Place],
+        amplitude: f32,
+    ) {
+        let x0 = self.hash(x.floor as u8);
+        let x1 = self.hash((x.floor as u8).wrapping_add(1));
+        let mut hashes = [[0u8; 4]; BATCH];
+        let hashes = &mut hashes[..heights.len()];
+        for (hashes, y) in hashes.iter_mut().zip(heights) {
+            let low = y.floor as u8;
+            let high = low.wrapping_add(1);
+            *hashes = [
+                self.hash(x0.wrapping_add(low)),
+                self.hash(x0.wrapping_add(high)),
+                self.hash(x1.wrapping_add(low)),
+                self.hash(x1.wrapping_add(high)),
+            ];
+        }
+        for (index, z) in columns {
+            let edges = [
+                Self::edge(x.relative, z.relative),
+                Self::edge(x.relative, z.relative - 1.0),
+                Self::edge(x.relative - 1.0, z.relative),
+                Self::edge(x.relative - 1.0, z.relative - 1.0),
+            ];
+            let near = z.floor as u8;
+            let far = near.wrapping_add(1);
+            let out = &mut buffer[index..index + heights.len()];
+            for ((out, y), &[h00, h01, h10, h11]) in out.iter_mut().zip(heights).zip(&*hashes) {
+                let corner = |edge: usize, hash: u8, z: u8| {
+                    edges[edge][(self.hash(hash.wrapping_add(z)) & 15) as usize]
+                };
+                let west = [
+                    corner(0, h00, near),
+                    corner(0, h01, near),
+                    corner(1, h00, far),
+                    corner(1, h01, far),
+                ];
+                let east = [
+                    corner(2, h10, near),
+                    corner(2, h11, near),
+                    corner(3, h10, far),
+                    corner(3, h11, far),
+                ];
+                let below = y.relative;
+                let above = y.relative - 1.0;
+                let relative = [below, above, below, above];
+                let mut sides = [0.0f32; 4];
+                for i in 0..4 {
+                    let west = west[i][0] + west[i][1] * relative[i];
+                    let east = east[i][0] + east[i][1] * relative[i];
+                    sides[i] = lerp(x.alpha, west, east);
+                }
+                let north = lerp(y.alpha, sides[0], sides[1]);
+                let south = lerp(y.alpha, sides[2], sides[3]);
+                *out += amplitude * lerp(z.alpha, north, south);
+            }
+        }
+    }
+
+    /// For columns that stay several heights in each cell.
+    fn add_inside(
+        &self,
+        buffer: &mut [f32],
+        columns: impl Iterator<Item = (usize, Place)>,
+        x: Place,
+        heights: &[Place],
+        amplitude: f32,
+    ) {
+        let x0 = self.permute(x.floor);
+        let x1 = self.permute(x.floor + 1);
+        let mut corners = Corners::zero();
+        for (index, z) in columns {
+            let mut out = &mut buffer[index..index + heights.len()];
+            for cell in heights.chunk_by(|a, b| a.floor == b.floor) {
+                self.corners(
+                    x0,
+                    x1,
+                    cell[0].floor,
+                    z.floor,
+                    x.relative,
+                    z.relative,
+                    &mut corners,
+                );
+                let here;
+                (here, out) = out.split_at_mut(cell.len());
+                for (out, y) in here.iter_mut().zip(cell) {
+                    *out += amplitude * corners.lerp(x.alpha, y.alpha, z.alpha, y.relative);
+                }
+            }
+        }
+    }
+}
+
 impl Noise for PerlinNoise {
     fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         let x = wrap(x) + self.offset_x;
@@ -301,8 +500,8 @@ impl Noise for PerlinNoise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let mut corners = Corners::zero();
         if y_scale == 0.0 && volume.size_y > 1 {
+            let mut corners = Corners::zero();
             let y = self.offset_y;
             let floor_y = floor_to_i32(y);
             let relative_y = (y - f64::from(floor_y)) as f32;
@@ -338,43 +537,9 @@ impl Noise for PerlinNoise {
             }
             return;
         }
-        let mut index = 0;
-        for index_z in 0..volume.size_z {
-            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z;
-            let floor_z = floor_to_i32(z);
-            let relative_z = (z - f64::from(floor_z)) as f32;
-            let alpha_z = smoothstep(relative_z);
-            for index_x in 0..volume.size_x {
-                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
-                let floor_x = floor_to_i32(x);
-                let relative_x = (x - f64::from(floor_x)) as f32;
-                let x0 = self.permute(floor_x);
-                let x1 = self.permute(floor_x + 1);
-                let alpha_x = smoothstep(relative_x);
-                let mut last_floor_y = i32::MIN;
-                for index_y in 0..volume.size_y {
-                    let y = wrap(f64::from(volume.block_y(index_y)) * y_scale) + self.offset_y;
-                    let floor_y = floor_to_i32(y);
-                    let relative_y = (y - f64::from(floor_y)) as f32;
-                    let alpha_y = smoothstep(relative_y);
-                    if last_floor_y != floor_y {
-                        self.corners(
-                            x0,
-                            x1,
-                            floor_y,
-                            floor_z,
-                            relative_x,
-                            relative_z,
-                            &mut corners,
-                        );
-                        last_floor_y = floor_y;
-                    }
-                    buffer[index] +=
-                        amplitude * corners.lerp(alpha_x, alpha_y, alpha_z, relative_y);
-                    index += 1;
-                }
-            }
-        }
+        self.add_columns(buffer, volume, xz_scale, amplitude, |block_y| {
+            Place::of(wrap(f64::from(block_y) * y_scale) + self.offset_y)
+        });
     }
 }
 
@@ -436,47 +601,18 @@ impl Noise for SmearedPerlinNoise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let mut corners = Corners::zero();
-        let mut index = 0;
-        for index_z in 0..volume.size_z {
-            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.noise.offset_z;
-            let floor_z = floor_to_i32(z);
-            let relative_z = (z - f64::from(floor_z)) as f32;
-            let alpha_z = smoothstep(relative_z);
-            for index_x in 0..volume.size_x {
-                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.noise.offset_x;
-                let floor_x = floor_to_i32(x);
-                let relative_x = (x - f64::from(floor_x)) as f32;
-                let x0 = self.noise.permute(floor_x);
-                let x1 = self.noise.permute(floor_x + 1);
-                let alpha_x = smoothstep(relative_x);
-                let mut last_floor_y = i32::MIN;
-                for index_y in 0..volume.size_y {
-                    let original_y = f64::from(volume.block_y(index_y)) * y_scale;
-                    let y = wrap(original_y) + self.noise.offset_y;
-                    let floor_y = floor_to_i32(y);
-                    let relative_y = y - f64::from(floor_y);
-                    let alpha_y = smoothstep(relative_y as f32);
-                    if last_floor_y != floor_y {
-                        self.noise.corners(
-                            x0,
-                            x1,
-                            floor_y,
-                            floor_z,
-                            relative_x,
-                            relative_z,
-                            &mut corners,
-                        );
-                        last_floor_y = floor_y;
-                    }
-                    let fudged_relative_y =
-                        (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32;
-                    buffer[index] +=
-                        amplitude * corners.lerp(alpha_x, alpha_y, alpha_z, fudged_relative_y);
-                    index += 1;
+        self.noise
+            .add_columns(buffer, volume, xz_scale, amplitude, |block_y| {
+                let original_y = f64::from(block_y) * y_scale;
+                let y = wrap(original_y) + self.noise.offset_y;
+                let floor = floor_to_i32(y);
+                let relative_y = y - f64::from(floor);
+                Place {
+                    floor,
+                    relative: (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32,
+                    alpha: smoothstep(relative_y as f32),
                 }
-            }
-        }
+            });
     }
 }
 
@@ -761,5 +897,109 @@ impl Noise for NormalNoise {
     ) {
         self.stack
             .add_to_volume(buffer, volume, xz_scale, y_scale, amplitude);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::xoroshiro128::Xoroshiro;
+
+    /// One block at a time, the way vanilla writes it.
+    fn add_block_by_block(
+        noise: &PerlinNoise,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        height: impl Fn(f64) -> Place,
+        y_scale: f64,
+    ) {
+        for z in 0..volume.size_z {
+            let place_z = Place::of(wrap(f64::from(volume.block_z(z)) * xz_scale) + noise.offset_z);
+            for x in 0..volume.size_x {
+                let place_x =
+                    Place::of(wrap(f64::from(volume.block_x(x)) * xz_scale) + noise.offset_x);
+                for y in 0..volume.size_y {
+                    let place_y = height(f64::from(volume.block_y(y)) * y_scale);
+                    let mut corners = Corners::zero();
+                    noise.corners(
+                        noise.permute(place_x.floor),
+                        noise.permute(place_x.floor + 1),
+                        place_y.floor,
+                        place_z.floor,
+                        place_x.relative,
+                        place_z.relative,
+                        &mut corners,
+                    );
+                    buffer[volume.index_unchecked(x, y, z)] += amplitude
+                        * corners.lerp(
+                            place_x.alpha,
+                            place_y.alpha,
+                            place_z.alpha,
+                            place_y.relative,
+                        );
+                }
+            }
+        }
+    }
+
+    // The columns share work and take different paths depending on how fast the noise changes
+    // with height. The world depends on every bit being the same as block by block.
+    #[test]
+    fn volumes_match_block_by_block_to_the_last_bit() {
+        let volumes = [
+            DensityVolume::new(5, 49, 5, -1_600, -64, 30_000_000, 4, 8, 4),
+            DensityVolume::new(2, 3, 3, 1_600, -64, -3_200, 16, 8, 16),
+            DensityVolume::with_block_step(3, 300, 2, -17, -64, 320),
+            DensityVolume::with_block_step(4, 1, 4, 5, 63, -9),
+            DensityVolume::with_block_step(1, 1, 1, 5, 63, -9),
+        ];
+        let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        for (seed, volume) in volumes.iter().enumerate() {
+            for octave in 0..16 {
+                let scale = 2f64.powi(-octave);
+                let (xz_scale, y_scale) = (171.103 * scale, 85.5515 * scale);
+                let mut random = Xoroshiro::from_seed(seed as u64 * 16 + octave as u64);
+                let plain = PerlinNoise::new(&mut random);
+                let smeared = SmearedPerlinNoise::new(&mut random, y_scale * 8.0);
+
+                let mut expected = vec![0.5; volume.size()];
+                let mut found = expected.clone();
+                add_block_by_block(
+                    &plain,
+                    &mut expected,
+                    volume,
+                    xz_scale,
+                    0.7,
+                    |y| Place::of(wrap(y) + plain.offset_y),
+                    y_scale,
+                );
+                plain.add_to_volume(&mut found, volume, xz_scale, y_scale, 0.7);
+                assert_eq!(bits(&expected), bits(&found), "{volume:?}, octave {octave}");
+
+                add_block_by_block(
+                    &smeared.noise,
+                    &mut expected,
+                    volume,
+                    xz_scale,
+                    0.7,
+                    |original_y| {
+                        let y = wrap(original_y) + smeared.noise.offset_y;
+                        let floor = floor_to_i32(y);
+                        let relative = y - f64::from(floor);
+                        let fudge = smeared.compute_fudge_y(original_y, relative);
+                        Place {
+                            floor,
+                            relative: (relative - fudge) as f32,
+                            alpha: smoothstep(relative as f32),
+                        }
+                    },
+                    y_scale,
+                );
+                smeared.add_to_volume(&mut found, volume, xz_scale, y_scale, 0.7);
+                assert_eq!(bits(&expected), bits(&found), "{volume:?}, octave {octave}");
+            }
+        }
     }
 }
