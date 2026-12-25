@@ -148,14 +148,14 @@ impl<'a> ChunkNoiseGenerator<'a> {
         let aquifer_sampler = if aquifers {
             let section_x = section_coords::block_to_section(volume.min_block_x);
             let section_z = section_coords::block_to_section(volume.min_block_z);
-            AquiferSampler::Aquifer(WorldAquiferSampler::new(
+            AquiferSampler::Aquifer(Box::new(WorldAquiferSampler::new(
                 section_x,
                 section_z,
                 &random_config.aquifer_random_deriver,
                 generation_shape.min_y,
                 generation_shape.height,
                 level_sampler,
-            ))
+            )))
         } else {
             AquiferSampler::SeaLevel(SeaLevelAquiferSampler::new(level_sampler))
         };
@@ -237,7 +237,7 @@ impl<'a> ChunkNoiseGenerator<'a> {
     pub fn into_aquifer(self) -> Option<Box<WorldAquiferSampler>> {
         for sampler in self.state_sampler.samplers {
             if let BlockStateSampler::Aquifer(AquiferSampler::Aquifer(aquifer)) = sampler {
-                return Some(Box::new(aquifer));
+                return Some(aquifer);
             }
         }
         None

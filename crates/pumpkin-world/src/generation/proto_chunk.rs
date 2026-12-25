@@ -1815,6 +1815,8 @@ impl ProtoChunk {
         surface_biomes: &SurfaceBiomeNeighborhood,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) {
+        /// Debug builds, and with them the tests, compare every block with the whole rules.
+        const CHECK: bool = cfg!(debug_assertions);
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
         let min_y = self.bottom_y();
@@ -1866,8 +1868,6 @@ impl ProtoChunk {
             i16::from(context.min_y),
             context.height,
         );
-        /// Debug builds, and with them the tests, compare every block with the whole rules.
-        const CHECK: bool = cfg!(debug_assertions);
         let filler = generator.default_block;
         let filler_is_solid = !filler.is_air() && !filler.is_liquid();
 

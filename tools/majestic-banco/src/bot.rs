@@ -58,7 +58,14 @@ pub struct Bot {
     entrada: Entrada,
     salida: Salida,
     sitio: Vector3<f64>,
+    /// Los que llegaron mientras entraba.
+    chunks: u64,
 }
+
+/// La respuesta a cada tanda de chunks: que mande todos los que pueda.
+const RECIBIDA: SChunkBatch = SChunkBatch {
+    chunks_per_tick: 64.0,
+};
 
 async fn mandar<P: ClientPacket + MultiVersionJavaPacket>(
     salida: &mut Salida,
@@ -111,6 +118,7 @@ impl Bot {
             entrada: TCPNetworkDecoder::new(BufReader::new(leer)),
             salida: TCPNetworkEncoder::new(BufWriter::new(escribir)),
             sitio: Vector3::new(0.0, 0.0, 0.0),
+            chunks: 0,
         };
         let saludo = SHandShake {
             protocol_version: VarInt(CURRENT_MC_VERSION.protocol_version()),
@@ -165,9 +173,16 @@ impl Bot {
             }
         }
         let (mut dentro, mut puesto) = (false, false);
+        let chunk = clientbound::play::LEVEL_CHUNK_WITH_LIGHT.to_id(CURRENT_MC_VERSION);
+        let fin_tanda = clientbound::play::CHUNK_BATCH_FINISHED.to_id(CURRENT_MC_VERSION);
         while !(dentro && puesto) {
             let paquete = bot.leer().await?;
-            if paquete.id == CLogin::to_id(CURRENT_MC_VERSION) {
+            // La primera tanda puede llegar antes que la posición. Si no se contesta, el servidor no manda más.
+            if paquete.id == chunk {
+                bot.chunks += 1;
+            } else if paquete.id == fin_tanda {
+                mandar(&mut bot.salida, &RECIBIDA).await?;
+            } else if paquete.id == CLogin::to_id(CURRENT_MC_VERSION) {
                 dentro = true;
             } else if paquete.id == CPlayerPosition::to_id(CURRENT_MC_VERSION) {
                 let p = sitio(&paquete)?;
@@ -210,8 +225,10 @@ impl Bot {
             mut entrada,
             salida,
             sitio: mut inicio,
+            chunks,
             ..
         } = self;
+        cuentas.chunks.fetch_add(chunks, Relaxed);
         // Por encima de cualquier montaña.
         inicio.y = inicio.y.max(200.0);
         let (salida, aqui) = (tokio::sync::Mutex::new(salida), Mutex::new(inicio));
@@ -227,10 +244,7 @@ impl Bot {
                 if paquete.id == chunk {
                     cuentas.chunks.fetch_add(1, Relaxed);
                 } else if paquete.id == fin_tanda {
-                    let tanda = SChunkBatch {
-                        chunks_per_tick: 64.0,
-                    };
-                    mandar(&mut *salida.lock().await, &tanda).await?;
+                    mandar(&mut *salida.lock().await, &RECIBIDA).await?;
                 } else if paquete.id == latido {
                     let id = paquete.payload.first_chunk::<8>().ok_or("latido corto")?;
                     let vuelta = SKeepAlive {

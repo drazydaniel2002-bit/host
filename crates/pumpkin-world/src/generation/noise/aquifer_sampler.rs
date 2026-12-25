@@ -51,7 +51,7 @@ pub trait FluidLevelSamplerImpl {
 
 pub enum AquiferSampler {
     SeaLevel(SeaLevelAquiferSampler),
-    Aquifer(WorldAquiferSampler),
+    Aquifer(Box<WorldAquiferSampler>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,11 +441,8 @@ impl WorldAquiferSampler {
         }
 
         // Vanilla keeps the first of the ones at the same distance in this order.
-        let mut indices = [0; 12];
-        for (layer, indices) in indices.chunks_exact_mut(4).enumerate() {
-            let up = 2 - layer;
-            indices.copy_from_slice(&[i11 + up, i10 + up, i01 + up, i00 + up]);
-        }
+        let corners = [i11, i10, i01, i00];
+        let indices: [usize; 12] = std::array::from_fn(|i| corners[i % 4] + 2 - i / 4);
         let bottom = from_grid_y!(y, -1);
         let flat = |index: usize| {
             let dx = block_pos::unpack_x(self.packed_positions[index]) - pos.x;
@@ -559,7 +556,7 @@ impl WorldAquiferSampler {
             let bl2 = offset_x == 0 && offset_z == 0;
 
             if bl2 && k > o {
-                return fluid_level.clone();
+                return *fluid_level;
             }
 
             let bl3 = j > o;
@@ -571,7 +568,7 @@ impl WorldAquiferSampler {
                     }
 
                     if bl3 {
-                        return fluid_level.clone();
+                        return *fluid_level;
                     }
                 }
             }
@@ -1002,7 +999,7 @@ mod random_positions_and_hypot {
             &surface_height_estimator_options,
         );
 
-        (aquifer, noise.router, height_estimator)
+        (*aquifer, noise.router, height_estimator)
     }
 
     fn create_carver_aquifer() -> CarverAquiferSampler<'static> {

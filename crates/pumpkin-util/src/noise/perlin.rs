@@ -314,7 +314,7 @@ impl PerlinNoise {
     }
 
     #[inline]
-    fn hash(&self, value: u8) -> u8 {
+    const fn hash(&self, value: u8) -> u8 {
         self.perms[value as usize]
     }
 
