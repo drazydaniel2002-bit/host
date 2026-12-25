@@ -15,7 +15,7 @@ use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
 
-use crate::banner;
+use crate::{banner, majestic};
 
 pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEVELOPMENT_NOTICE: &str = "Pumpkin is currently under heavy development!";
@@ -29,7 +29,7 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-    let config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir);
 
     if options.init_settings {
         exit(0);
@@ -178,6 +178,11 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
+    // Majestic Host: the bridge reads the console instead of Pumpkin.
+    if majestic::activo() {
+        config.advanced.commands.use_console = false;
+    }
+
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
     ));
@@ -245,6 +250,10 @@ pub async fn run(options: DedicatedServerOptions) {
             TextComponent::text(String::new()).to_pretty_console()
         }
     );
+
+    if majestic::activo() {
+        majestic::abrir(&pumpkin_server.server);
+    }
 
     pumpkin_server.start().await;
 

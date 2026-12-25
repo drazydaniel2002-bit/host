@@ -1,0 +1,23 @@
+[package]
+name = "majestic-banco"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Majestic Host: mide un motor ya compilado con jugadores de mentira"
+publish = false
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+pumpkin-data.workspace = true
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["full"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

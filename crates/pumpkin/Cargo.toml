@@ -30,15 +30,21 @@ rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 console-subscriber = { workspace = true, optional = true }
+# Majestic Host: an allocator that scales with threads.
+mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Media"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc.workspace = true
 
 [features]
 console-subscriber = ["dep:console-subscriber"]
+mimalloc = ["dep:mimalloc"]
 
 [lints]
 workspace = true

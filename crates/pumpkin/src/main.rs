@@ -28,15 +28,23 @@ use pumpkin_core::{
 };
 
 use pumpkin::{StartupCommand, parse_startup_command};
-use pumpkin_util::text::{
-    TextComponent,
-    color::{Color, NamedColor},
+use pumpkin_util::{
+    text::{
+        TextComponent,
+        color::{Color, NamedColor},
+    },
+    threads,
 };
 use tracing::warn;
 
 mod banner;
 mod dedicated_server;
 mod game_test_server;
+mod majestic;
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
@@ -51,8 +59,23 @@ fn warn_unknown_startup_arg(arg: &str) {
 // WARNING: All rayon calls from the tokio runtime must be non-blocking! This includes things
 // like `par_iter`. These should be spawned in the the rayon pool and then passed to the tokio
 // runtime with a channel! See `Level::fetch_chunks` as an example!
-#[tokio::main]
-async fn main() {
+#[expect(clippy::print_stderr, reason = "logging is not initialized yet")]
+fn main() {
+    // Majestic Host: as many workers as the guardian says instead of `#[tokio::main]`, which takes every core.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads::budget())
+        .enable_all()
+        .build();
+    match runtime {
+        Ok(runtime) => runtime.block_on(start()),
+        Err(error) => {
+            eprintln!("Unable to start the runtime: {error}");
+            exit(1);
+        }
+    }
+}
+
+async fn start() {
     let command = match parse_startup_command(std::env::args().skip(1), warn_unknown_startup_arg) {
         Ok(command) => command,
         Err(error) => error.exit(),
@@ -82,8 +105,11 @@ fn initialize_runtime() {
 
     // Initialize global Rayon thread pool with named worker threads
     let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads::budget())
         .thread_name(|i| format!("Rayon-Worker-{i}"))
         .build_global();
+
+    majestic::fine_timer();
 
     // Set the panic handler.
     std::panic::set_hook(Box::new(handle_panic));

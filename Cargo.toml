@@ -29,6 +29,8 @@ members = [
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
     "tools/pumpkin-headless-client-bot",
+    # Majestic Host
+    "tools/majestic-banco",
 ]
 
 # [workspace.lints.rust]
