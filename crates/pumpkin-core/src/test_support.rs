@@ -386,7 +386,8 @@ async fn server_drains_queued_generation_before_removing_the_world() {
             finished,
         }))));
         let mut loading = level.chunk_loading.lock().unwrap();
-        loading.add_ticket(Vector2::new(0, 0), ChunkLoading::MAX_LEVEL - 1);
+        // The outermost level only needs biomes; the next one is the first with a surface.
+        loading.add_ticket(Vector2::new(0, 0), ChunkLoading::MAX_LEVEL - 2);
         loading.send_change();
         drop(loading);
         queued

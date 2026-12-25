@@ -831,6 +831,14 @@ impl ProtoChunk {
         self.stage as u8
     }
 
+    /// Until the terrain is there, everything in the chunk comes from the seed, and working it out
+    /// again costs less than writing it, reading it and the room it takes on the disk. Neighbors
+    /// only place features in chunks that already have terrain, so nothing of theirs is lost.
+    #[must_use]
+    pub fn is_worth_saving(&self) -> bool {
+        self.stage >= StagedChunkEnum::Noise
+    }
+
     #[must_use]
     pub const fn height(&self) -> u16 {
         self.height
