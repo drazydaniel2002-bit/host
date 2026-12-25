@@ -487,38 +487,6 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
     });
 }
 
-fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
-    if distance == 0 {
-        return vec![section];
-    }
-
-    let mut result = Vec::new();
-    for dx in -distance..=distance {
-        let dx_abs = dx.abs();
-        for dy in -distance..=distance {
-            let remaining = distance - dx_abs - dy.abs();
-            if remaining < 0 {
-                continue;
-            }
-            if remaining == 0 {
-                result.push(SectionPos::new(section.x + dx, section.y + dy, section.z));
-            } else {
-                result.push(SectionPos::new(
-                    section.x + dx,
-                    section.y + dy,
-                    section.z + remaining,
-                ));
-                result.push(SectionPos::new(
-                    section.x + dx,
-                    section.y + dy,
-                    section.z - remaining,
-                ));
-            }
-        }
-    }
-    result
-}
-
 /// Region-based POI storage using MCA format
 pub struct PoiStorage {
     /// Path to the poi folder
@@ -542,13 +510,13 @@ impl PoiStorage {
         (chunk_x >> 5, chunk_z >> 5)
     }
 
-    fn region_path(&self, rx: i32, rz: i32) -> PathBuf {
-        self.folder.join(format!("r.{rx}.{rz}.mca"))
+    fn region_path(folder: &Path, rx: i32, rz: i32) -> PathBuf {
+        folder.join(format!("r.{rx}.{rz}.mca"))
     }
 
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
-        let path = self.region_path(rx, rz);
         self.regions.entry((rx, rz)).or_insert_with(|| {
+            let path = Self::region_path(&self.folder, rx, rz);
             PoiRegion::load(&path).unwrap_or_else(|e| {
                 if path.exists() {
                     warn!("Failed to load POI region {}: {}", path.display(), e);
@@ -604,16 +572,13 @@ impl PoiStorage {
         records
     }
 
-    fn is_village_center(&mut self, section: SectionPos) -> bool {
-        let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
-        region.section_entries(section).is_some_and(|entries| {
-            entries.values().any(|entry| {
-                typed_record(entry).is_some_and(|record| {
-                    record
-                        .poi_type
-                        .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
-                        && record.is_occupied()
-                })
+    fn is_village_center(entries: &FxHashMap<(i32, i32, i32), PoiEntry>) -> bool {
+        entries.values().any(|entry| {
+            typed_record(entry).is_some_and(|record| {
+                record
+                    .poi_type
+                    .has_tag(&PointOfInterestType::MINECRAFT_VILLAGE)
+                    && record.is_occupied()
             })
         })
     }
@@ -811,15 +776,21 @@ impl PoiStorage {
     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
-        for distance in 0..=Self::MAX_VILLAGE_DISTANCE {
-            if sections_at_distance(section, distance)
-                .into_iter()
-                .any(|candidate| self.is_village_center(candidate))
-            {
-                return distance;
+        const REACH: i32 = PoiStorage::MAX_VILLAGE_DISTANCE;
+        let mut closest = REACH + 1;
+        // Majestic Host: mobs ask this for dozens of positions per tick. Few sections hold any entry, so
+        // checking those costs far less than looking up the 377 sections within reach.
+        for rx in ((section.x - REACH) >> 5)..=((section.x + REACH) >> 5) {
+            for rz in ((section.z - REACH) >> 5)..=((section.z + REACH) >> 5) {
+                for (candidate, entries) in &self.get_or_load_region(rx, rz).sections {
+                    let distance = candidate.manhattan_distance(section);
+                    if distance < closest && Self::is_village_center(entries) {
+                        closest = distance;
+                    }
+                }
             }
         }
-        Self::MAX_VILLAGE_DISTANCE + 1
+        closest
     }
 
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
@@ -1199,6 +1170,85 @@ mod tests {
         assert_eq!(
             storage.sections_to_village(SectionPos::new(origin.x, origin.y + 7, origin.z)),
             PoiStorage::MAX_VILLAGE_DISTANCE + 1
+        );
+    }
+
+    /// Every section at exactly `distance`, one by one.
+    fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
+        if distance == 0 {
+            return vec![section];
+        }
+
+        let mut result = Vec::new();
+        for dx in -distance..=distance {
+            let dx_abs = dx.abs();
+            for dy in -distance..=distance {
+                let remaining = distance - dx_abs - dy.abs();
+                if remaining < 0 {
+                    continue;
+                }
+                if remaining == 0 {
+                    result.push(SectionPos::new(section.x + dx, section.y + dy, section.z));
+                } else {
+                    result.push(SectionPos::new(
+                        section.x + dx,
+                        section.y + dy,
+                        section.z + remaining,
+                    ));
+                    result.push(SectionPos::new(
+                        section.x + dx,
+                        section.y + dy,
+                        section.z - remaining,
+                    ));
+                }
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn sections_to_village_matches_checking_every_section() {
+        let dir = std::env::temp_dir().join("pumpkin_poi_village_every_section_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut storage = PoiStorage::new(dir);
+        let mut centers = std::collections::HashSet::new();
+        let mut state = 20_261_225u32;
+        let mut next = |span: i32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as i32 % span
+        };
+        // Around the corner where four regions meet, some free and some occupied.
+        for i in 0..60 {
+            let pos = BlockPos(Vector3::new(
+                next(960) - 480,
+                next(256) - 64,
+                next(960) - 480,
+            ));
+            assert!(storage.add_poi(pos, PoiType::Home));
+            if i % 2 == 0 && storage.acquire_ticket(&pos) {
+                centers.insert(SectionPos::of(&pos));
+            }
+        }
+        let mut near = 0;
+        for _ in 0..500 {
+            let section = SectionPos::new(next(64) - 32, next(16) - 4, next(64) - 32);
+            let expected = (0..=PoiStorage::MAX_VILLAGE_DISTANCE)
+                .find(|distance| {
+                    sections_at_distance(section, *distance)
+                        .iter()
+                        .any(|candidate| centers.contains(candidate))
+                })
+                .unwrap_or(PoiStorage::MAX_VILLAGE_DISTANCE + 1);
+            near += i32::from(expected <= PoiStorage::MAX_VILLAGE_DISTANCE);
+            assert_eq!(
+                storage.sections_to_village(section),
+                expected,
+                "{section:?}"
+            );
+        }
+        assert!(
+            (50..450).contains(&near),
+            "the test covers one side only: {near}"
         );
     }
 
