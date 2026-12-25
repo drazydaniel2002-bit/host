@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Monta un servidor de verdad con la línea de comandos: crearlo, bajar el motor, encenderlo, mandar un comando, copiar,
+# cambiar una opción, tirarlo, ver que vuelve solo, volver a la copia y apagarlo.   probar.sh <majestic-host-cli>
+set -euo pipefail
+H=$(realpath "$1")
+MAJESTIC_HOST_DATOS=$(mktemp -d); export MAJESTIC_HOST_DATOS
+if command -v cygpath > /dev/null; then MAJESTIC_HOST_DATOS=$(cygpath -m "$MAJESTIC_HOST_DATOS"); fi
+S="$MAJESTIC_HOST_DATOS/servidores/prueba-nandu"
+paso() { echo "── $*"; }
+mal() { echo "::error::$*"; "$H" consola prueba-nandu < /dev/null | tail -30 || true; exit 1; }
+espera() { # espera <segundos> <texto que tiene que salir en el estado>
+  for _ in $(seq $(($1 * 4))); do "$H" estado prueba-nandu | grep -q "$2" && return 0; sleep 0.25; done
+  "$H" estado prueba-nandu; mal "no llega a «$2»"
+}
+trap '"$H" forzar prueba-nandu > /dev/null 2>&1 || true' EXIT
+
+"$H" equipo
+if [[ -z "${MAJESTIC_HOST_MOTOR:-}" ]]; then paso bajar el motor; "$H" motor bajar; fi
+paso crear; "$H" crear "Prueba Ñandú" --puerto 25599 --jugadores 5 --semilla hola --para dedicado
+paso encender; "$H" encender prueba-nandu
+sleep 5; "$H" estado prueba-nandu
+"$H" estado prueba-nandu | grep -Eq '^(19|20)[.,]' || mal "no va a 20 TPS sin nadie dentro"
+paso comando; "$H" comando prueba-nandu say hola a todos; sleep 1
+(timeout 3 "$H" consola prueba-nandu < /dev/null || true) > consola.txt; grep -q 'hola a todos' consola.txt || mal "el comando no llega"
+paso copiar; copia=$("$H" copiar prueba-nandu de prueba | awk '{print $1}'); echo "$copia"
+paso opción; "$H" config prueba-nandu networking.java.max_players 7; grep -q 'max_players = 7' "$S/pumpkin.toml"
+paso tirarlo
+if [[ "${OS:-}" == Windows_NT ]]; then
+  taskkill //F //IM 'majestic-motor*'
+else
+  pkill -9 -P "$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$S/guardian.json")"
+fi
+sleep 1; espera 30 encendido
+paso apagar; "$H" apagar prueba-nandu
+paso volver a la copia; echo marca > "$S/world/marca.txt"; "$H" restaurar prueba-nandu "$copia"
+[[ ! -e "$S/world/marca.txt" ]] || mal "la copia no ha sustituido al mundo"
+paso encender lo restaurado; "$H" encender prueba-nandu; "$H" apagar prueba-nandu
+paso borrar; "$H" borrar prueba-nandu --de-verdad; [[ ! -e "$S" ]] || mal "no se ha borrado"
+echo "todo bien"

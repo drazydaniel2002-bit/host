@@ -1,0 +1,27 @@
+[package]
+name = "majestic-host-panel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Majestic Host: el panel para montar y llevar servidores de Minecraft en tu PC"
+
+[lib]
+name = "majestic_host_panel"
+
+[[bin]]
+name = "MajesticHost"
+path = "src/main.rs"
+
+[dependencies]
+majestic-host-nucleo.workspace = true
+# Las mismas versiones que Majestic Launcher, para poder poner el panel dentro.
+gpui = { package = "gpui-fast", version = "0.1.15" }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["wayland", "x11", "font-kit"] }
+async-channel = "2"
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

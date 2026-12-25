@@ -1,0 +1,26 @@
+# Majestic Host: lo nuestro. Va en un espacio de trabajo aparte del de Pumpkin (la raíz del repo) para que ponerse al
+# día con Pumpkin no choque con nada de aquí y para que GPUI no entre en las dependencias del motor.
+[workspace]
+resolver = "3"
+members = ["nucleo", "panel"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "LGPL-3.0-or-later"
+repository = "https://github.com/drazydaniel2002-bit/host"
+
+[workspace.dependencies]
+majestic-host-nucleo = { path = "nucleo" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"

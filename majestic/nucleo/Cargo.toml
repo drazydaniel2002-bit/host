@@ -1,0 +1,45 @@
+[package]
+name = "majestic-host-nucleo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Majestic Host sin interfaz: servidores, guardián, configuración, copias, red y rendimiento"
+
+[[bin]]
+name = "majestic-host-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Cambia una opción sin tocar el resto del archivo ni los comentarios.
+toml_edit = { version = "0.23", features = ["serde"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+sha2 = "0.10"
+# Copias del mundo.
+zstd = "0.13"
+tar = { version = "0.4", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls", "native-certs"] }
+# El puerto en el router (UPnP).
+igd-next = { version = "0.16", default-features = false }
+getrandom = "0.3"
+dirs = "6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
