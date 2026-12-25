@@ -18,22 +18,32 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_LTO: thin
-  DESTINO: x86_64-unknown-linux-gnu
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   compilar:
-    name: ${{ matrix.nombre }}
+    name: ${{ matrix.sistema }} ${{ matrix.nombre }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { nombre: pumpkin, pumpkin: true }
-          - { nombre: majestic }
-          - { nombre: mimalloc, opciones: --features mimalloc }
-          - { nombre: v3, banderas: -C target-cpu=x86-64-v3 }
-          - { nombre: v3-pgo, banderas: -C target-cpu=x86-64-v3, pgo: true }
-    runs-on: ubuntu-24.04
+          - { sistema: linux, nombre: pumpkin, pumpkin: true }
+          - { sistema: linux, nombre: majestic }
+          - { sistema: linux, nombre: mimalloc, opciones: --features mimalloc }
+          - { sistema: linux, nombre: v3, banderas: -C target-cpu=x86-64-v3 }
+          - { sistema: linux, nombre: v3-pgo, banderas: -C target-cpu=x86-64-v3, pgo: true }
+          # El asignador de memoria de Windows es otro: lo de Linux no dice si aquí conviene cambiarlo.
+          - { sistema: windows, nombre: pumpkin, pumpkin: true, banderas: -C target-feature=+crt-static }
+          - { sistema: windows, nombre: majestic, banderas: -C target-feature=+crt-static }
+          - { sistema: windows, nombre: mimalloc, opciones: --features mimalloc, banderas: -C target-feature=+crt-static }
+    runs-on: ${{ matrix.sistema == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 180
+    env:
+      DESTINO: ${{ matrix.sistema == 'windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
+      EXE: ${{ matrix.sistema == 'windows' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,21 +64,27 @@ jobs:
           pgo="${{ matrix.pgo && '-Cprofile-use=' || '' }}"
           RUSTFLAGS="${{ matrix.banderas }}${pgo:+ $pgo$RUNNER_TEMP/pgo.profdata}" \
             cargo build --release --locked --target "$DESTINO" -p pumpkin ${{ matrix.opciones }}
-          mkdir dist && cp "target/$DESTINO/release/pumpkin" "dist/motor-${{ matrix.nombre }}"
+          mkdir dist && cp "target/$DESTINO/release/pumpkin$EXE" "dist/motor-${{ matrix.nombre }}$EXE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: medir-${{ matrix.nombre }}
+          name: medir-${{ matrix.sistema }}-${{ matrix.nombre }}
           path: dist/*
 
   medir:
+    name: medir en ${{ matrix.sistema }} (${{ matrix.maquina }})
     needs: compilar
     if: always()
-    # Dos máquinas: si las dos dicen lo mismo, no es cosa de la máquina.
+    # Dos máquinas de cada: si las dos dicen lo mismo, no es cosa de la máquina.
     strategy:
+      fail-fast: false
       matrix:
+        sistema: [linux, windows]
         maquina: [1, 2]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.sistema == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 90
+    env:
+      EXE: ${{ matrix.sistema == 'windows' && '.exe' || '' }}
+      PY: ${{ matrix.sistema == 'windows' && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,15 +96,19 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: motores
-          pattern: medir-*
+          pattern: medir-${{ matrix.sistema }}-*
           merge-multiple: true
-      - run: |
+      - env:
+          PYTHONUTF8: '1'
+        run: |
           chmod +x motores/*
-          lscpu | grep -E 'Model name|^CPU\(s\)' | tee tabla.md
+          "$PY" -c "import os, platform; print(platform.platform(), os.environ.get('PROCESSOR_IDENTIFIER', ''), os.cpu_count(), 'hilos')" | tee tabla.md
+          if [[ -r /proc/cpuinfo ]]; then grep -m1 'model name' /proc/cpuinfo | tee -a tabla.md; fi
+          echo | tee -a tabla.md
           motores=()
           for n in pumpkin majestic mimalloc v3 v3-pgo; do
-            if [[ -f motores/motor-$n ]]; then motores+=("$n=motores/motor-$n"); fi
+            if [[ -f motores/motor-$n$EXE ]]; then motores+=("$n=motores/motor-$n$EXE"); fi
           done
-          python3 tools/majestic-banco/comparar.py target/debug/majestic-banco --escenas arranque,explorar,criaturas \
+          "$PY" tools/majestic-banco/comparar.py "target/debug/majestic-banco$EXE" --escenas arranque,explorar,criaturas \
             --segundos 20 --vueltas "${{ inputs.vueltas }}" "${motores[@]}" | tee -a tabla.md
           cat tabla.md >> "$GITHUB_STEP_SUMMARY"
