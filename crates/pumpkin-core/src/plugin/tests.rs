@@ -339,6 +339,27 @@ fn cancelled_unload_still_releases_the_plugin() {
 }
 
 #[test]
+fn stopping_goes_on_without_a_plugin_that_never_unloads() {
+    let loader = Arc::new(TestLoader::default());
+    let stuck = loader.add("stuck", ok(), hook(|_| std::future::pending()));
+    let fine = loader.add("fine", ok(), ok());
+    let server = test_server(Arc::clone(&loader));
+    server.runtime.block_on(async {
+        let manager = &server.plugin_manager;
+        assert!(manager.try_load_plugin(&server, &fine).await.is_ok());
+        assert!(manager.try_load_plugin(&server, &stuck).await.is_ok());
+
+        let limit = Some(std::time::Duration::from_millis(100));
+        let stop = manager.unload_active_plugins(false, limit, |_| true);
+        let (unloaded, result) = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT, stop)
+            .await
+            .expect("the stuck plugin held the stop back");
+        assert!(result.is_err());
+        assert!(unloaded.contains("fine") && !unloaded.contains("stuck"));
+    });
+}
+
+#[test]
 fn failed_owner_does_not_wait_on_a_child_waiting_for_it() {
     let loader = Arc::new(TestLoader::default());
     let child_loader = Arc::new(TestLoader::default());

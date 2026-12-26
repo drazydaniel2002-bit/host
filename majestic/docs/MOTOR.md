@@ -21,6 +21,8 @@ toca cómo se hace el trabajo, nunca lo que pasa en el mundo. Y no se queda nada
 | `crates/pumpkin-core/src/net/bedrock/` (`mod.rs`, `blob_cache.rs`, `level_chunk.rs`, `nethernet/`), `pumpkin-protocol/src/bedrock/packet_{encoder,decoder}.rs` y `pumpkin-world/src/chunk/palette.rs` | el puente de Bedrock |
 | `crates/pumpkin-config` y los textos que ve la gente | `core.toml`, Bedrock apagado mientras no se pida, y el nombre |
 | `tools/majestic-banco` | el banco de pruebas |
+| el apagado: `lib.rs`, `server/mod.rs` y `plugin/unload.rs` de `pumpkin-core` | las conexiones, los plugins y las tareas tienen un tiempo para terminar; pasado, se guarda el mundo sin ellos. Con varios plugins nativos, a veces uno no terminaba nunca y el guardián cerraba el motor a los 90 s sin guardar lo último |
+| las criaturas de las estructuras: `spawn_entity` en `pumpkin-core/src/world/mod.rs` | generar mundo nunca espera a un plugin. Al nacer una aldea, el hilo que genera preguntaba a los plugins por cada aldeano y esperaba. Si otro plugin tenía el turno y esperaba ese mismo trozo, se quedaban todos parados para siempre: con Ultra RTP, WorldEdit y WorldGuard juntos pasaba en 9 de 9 pruebas de 9 s. Ahora la criatura entra en el mundo cuando contestan; si nadie escucha, igual que antes |
 
 Para verlo: `git diff 731287dd6 -- crates tools Cargo.toml`.
 

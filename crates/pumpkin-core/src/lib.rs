@@ -72,6 +72,9 @@ pub mod world;
 pub const GIT_HASH: &str = env!("GIT_HASH");
 pub const GIT_HASH_FULL: &str = env!("GIT_HASH_FULL");
 
+/// How long a server that stops waits for its connections to end.
+const STOP_CONNECTIONS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Log target for messages the console already shows in another form.
 pub const FILE_ONLY_TARGET: &str = "pumpkin_file_only";
 
@@ -622,7 +625,16 @@ impl PumpkinServer {
         info!("Ending player tasks");
 
         tasks.close();
-        tasks.wait().await;
+        // The worlds are saved after this, so a connection that never ends must not hold them back
+        if tokio::time::timeout(STOP_CONNECTIONS_TIMEOUT, tasks.wait())
+            .await
+            .is_err()
+        {
+            warn!(
+                "{} connection(s) did not end in time, stopping without them",
+                tasks.len()
+            );
+        }
 
         self.unload_plugins().await;
 

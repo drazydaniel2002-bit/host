@@ -86,6 +86,9 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+/// How long a server that stops waits for its tasks to end before it saves the worlds.
+const STOP_TASKS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
 pub struct SimulatedPlayerOptions {
@@ -1549,7 +1552,17 @@ impl Server {
 
         self.tasks.close();
         debug!("Awaiting tasks for server");
-        self.tasks.wait().await;
+        // A task that never ends, such as one of a stuck plugin, must not keep the worlds from
+        // being saved
+        if tokio::time::timeout(STOP_TASKS_TIMEOUT, self.tasks.wait())
+            .await
+            .is_err()
+        {
+            warn!(
+                "{} task(s) did not end in time, saving without them",
+                self.tasks.len()
+            );
+        }
         debug!("Done awaiting tasks for server");
 
         info!("Starting worlds");

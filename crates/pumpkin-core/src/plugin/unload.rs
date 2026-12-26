@@ -4,6 +4,7 @@ use std::{
     panic::AssertUnwindSafe,
     path::PathBuf,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use futures::FutureExt;
@@ -15,6 +16,11 @@ use super::{
     PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS, keep_library,
     loader::{LoaderError, PluginLoader},
 };
+
+/// How long a server that stops waits for its plugins to unload, all of them together.
+const STOP_UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// What each plugin gets once another one has used up that time.
+const STOP_UNLOAD_MINIMUM: Duration = Duration::from_secs(1);
 
 /// Handlers, services and loaders taken off a plugin. Their code lives in its library.
 pub(super) struct Registrations {
@@ -133,8 +139,13 @@ impl Drop for UnloadGuard<'_> {
 
 impl PluginManager {
     /// Unload all loaded plugins
+    ///
+    /// For a server that stops: past `STOP_UNLOAD_TIMEOUT` it goes on without the plugins that
+    /// did not finish, since the worlds are only saved after this.
     pub async fn unload_all_plugins(self: &Arc<Self>) -> Result<(), ManagerError> {
-        self.unload_active_plugins(false, |_| true).await.1
+        self.unload_active_plugins(false, Some(STOP_UNLOAD_TIMEOUT), |_| true)
+            .await
+            .1
     }
 
     /// The active plugins matching `filter` with their files, dependents before what they depend on
@@ -194,9 +205,11 @@ impl PluginManager {
     /// Unload the active plugins matching `filter`, reporting the first failure and the
     /// plugins whose unload completed.
     /// `keep_resident`: leave one running that became resident since `filter` ran.
+    /// `limit`: how long to wait for all of them. An unload it cuts short goes on, unwatched.
     pub(super) async fn unload_active_plugins(
         self: &Arc<Self>,
         keep_resident: bool,
+        limit: Option<Duration>,
         filter: impl Fn(&LoadedPlugin) -> bool,
     ) -> (HashSet<String>, Result<(), ManagerError>) {
         let plugin_names = self.unload_order(filter).into_iter().map(|(name, _)| name);
@@ -205,8 +218,23 @@ impl PluginManager {
         // like `reload_all_plugins` does not rescan while a plugin's resources are still resident
         let mut unloaded = HashSet::new();
         let mut first_error = None;
+        let started = Instant::now();
         for name in plugin_names {
-            match self.unload(&name, None, keep_resident).await {
+            let unload = self.unload(&name, None, keep_resident);
+            let result = match limit {
+                Some(limit) => {
+                    let left = limit.saturating_sub(started.elapsed());
+                    tokio::time::timeout(left.max(STOP_UNLOAD_MINIMUM), unload)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                                "it does not finish, going on without it".to_string(),
+                            )))
+                        })
+                }
+                None => unload.await,
+            };
+            match result {
                 Ok(()) => {
                     unloaded.insert(name);
                 }

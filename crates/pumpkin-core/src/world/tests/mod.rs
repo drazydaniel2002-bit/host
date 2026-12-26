@@ -3575,3 +3575,74 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn generating_a_village_does_not_wait_for_plugins() {
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+    };
+    use crate::server::Server;
+    use crate::world::WorldPortal;
+    use pumpkin_data::{chunk::Biome, dimension::Dimension};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_world::world::WorldPortalExt;
+    use std::time::Duration;
+
+    /// Answers once the chunk is ready, like a plugin that is waiting for it, and turns away
+    /// whoever is west of the origin.
+    struct WaitsForChunk(tokio::sync::Semaphore);
+
+    impl EventRwHandler<EntitySpawnEvent> for WaitsForChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let _ready = self.0.acquire().await;
+                event.cancelled = event.position.x < 0.0;
+            })
+        }
+    }
+
+    let villager = |x: f64| {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:villager".to_owned());
+        nbt.put_list(
+            "Pos",
+            [x, 64.0, 0.5].into_iter().map(NbtTag::Double).collect(),
+        );
+        (nbt, &Biome::PLAINS, true)
+    };
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let plugin = Arc::new(WaitsForChunk(tokio::sync::Semaphore::new(0)));
+    server
+        .plugin_manager
+        .register_blocking(plugin.clone(), EventPriority::Normal, None);
+
+    let (generated, chunk_ready) = tokio::sync::oneshot::channel();
+    let portal = WorldPortal(world.clone());
+    let village = vec![villager(0.5), villager(-8.5)];
+    std::thread::spawn(move || {
+        portal.spawn_structure_entities(village);
+        let _ = generated.send(());
+    });
+    tokio::time::timeout(Duration::from_secs(5), chunk_ready)
+        .await
+        .expect("the chunk is generated before the plugin answers")
+        .expect("the village is generated");
+    assert!(world.entities.load().is_empty());
+
+    plugin.0.add_permits(1);
+    // Stopping waits until the plugin has answered for both villagers.
+    server.shutdown().await;
+    let villagers: Vec<_> = world
+        .entities
+        .load()
+        .iter()
+        .map(|villager| villager.get_entity().pos.load().x)
+        .collect();
+    assert_eq!(villagers, [0.5]);
+}

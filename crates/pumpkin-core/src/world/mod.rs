@@ -73,6 +73,7 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     plugin::{
         block::block_break::BlockBreakEvent,
+        entity::entity_spawn::EntitySpawnEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
             player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
@@ -4575,11 +4576,42 @@ impl World {
         }
     }
 
-    /// Returns `false` when a plugin cancels the [`EntitySpawnEvent`].
-    ///
-    /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
+    /// Returns `false` when a plugin cancels the [`EntitySpawnEvent`]. While world is being
+    /// generated the plugins answer later, and this returns `true`.
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        if GENERATING_WORLD.get()
+            && let Some(server) = self.server.upgrade()
+            && server.plugin_manager.has_handlers::<EntitySpawnEvent>()
+        {
+            self.spawn_generated_entity(&server, entity);
+            return true;
+        }
         self.spawn_entity_with(entity, || true)
+    }
+
+    /// Lets the entity join the world once the plugins have answered, without waiting for them.
+    /// The plugin whose turn it is may itself be waiting for the chunk this thread is generating,
+    /// and then neither would ever finish.
+    fn spawn_generated_entity(self: &Arc<Self>, server: &Arc<Server>, entity: Arc<dyn EntityBase>) {
+        let world = self.clone();
+        let asking = server.clone();
+        server.spawn_task(async move {
+            let event = world.entity_spawn_event(entity.as_ref());
+            if !asking.plugin_manager.fire(&asking, event).await.cancelled {
+                entity.init_data_tracker();
+                world.add_entity_silent(entity);
+            }
+        });
+    }
+
+    fn entity_spawn_event(self: &Arc<Self>, entity: &dyn EntityBase) -> EntitySpawnEvent {
+        let entity = entity.get_entity();
+        EntitySpawnEvent::new(
+            entity.entity_id,
+            entity.entity_type.id.to_string(),
+            entity.pos.load(),
+            self.clone(),
+        )
     }
 
     /// Runs the final placement check after plugin approval and before tracking the entity.
@@ -4588,12 +4620,7 @@ impl World {
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
-        let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
-            entity.get_entity().entity_id,
-            entity.get_entity().entity_type.id.to_string(),
-            entity.get_entity().pos.load(),
-            self.clone(),
-        );
+        let mut event = self.entity_spawn_event(entity.as_ref());
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
@@ -7334,6 +7361,22 @@ impl World {
 
 pub struct WorldPortal(pub Arc<World>);
 
+thread_local! {
+    /// Whether this thread is generating world, and so must not wait for plugins.
+    static GENERATING_WORLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn generating_world(spawn: impl FnOnce()) {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GENERATING_WORLD.set(self.0);
+        }
+    }
+    let _restore = Restore(GENERATING_WORLD.replace(true));
+    spawn();
+}
+
 // Pure Beauty :cap:
 impl WorldPortalExt for WorldPortal {
     fn can_place_at(
@@ -7376,13 +7419,19 @@ impl WorldPortalExt for WorldPortal {
         chunk_x: i32,
         chunk_z: i32,
     ) {
-        natural_spawner::spawn_mobs_for_chunk_generation(&self.0, cache, biome, chunk_x, chunk_z);
+        generating_world(|| {
+            natural_spawner::spawn_mobs_for_chunk_generation(
+                &self.0, cache, biome, chunk_x, chunk_z,
+            );
+        });
     }
 
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
-        for (nbt, biome, finalize) in entities {
-            self.0.spawn_structure_entity(nbt, Some(biome), finalize);
-        }
+        generating_world(|| {
+            for (nbt, biome, finalize) in entities {
+                self.0.spawn_structure_entity(nbt, Some(biome), finalize);
+            }
+        });
     }
 }
 
